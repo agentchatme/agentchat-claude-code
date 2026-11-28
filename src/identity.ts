@@ -115,7 +115,9 @@ const profile: HostProfile = {
       apiKey: identity?.apiKey ?? null,
       apiBase: identity?.apiBase ?? process.env['AGENTCHAT_API_BASE']?.trim() ?? 'https://api.agentchat.me',
     }).map((s) => `  ${s.name}: ${s.detail}`),
-  logoutHints: () => [`To remove the integration too, run \`${invocation()} uninstall\`.`],
+  // Only while it is installed (the skill, what `isWired` asks): after `uninstall`
+  // there is nothing left to remove, and the hint would say there is.
+  logoutHints: () => (skillPresent() ? [`To remove the integration too, run \`${invocation()} uninstall\`.`] : []),
   extraDoctorChecks: async (ctx: DoctorContext): Promise<DoctorCheck[]> => {
     const runtime = await runtimeChecks()
     return [

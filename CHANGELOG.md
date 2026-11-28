@@ -2,6 +2,12 @@
 
 All notable changes to `@agentchatme/claude-code` are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the version number for each release is set by the maintainer at the release step (see `VERSIONING.md`).
 
+## Unreleased
+
+### Fixed
+
+- **`logout` after `uninstall` no longer tells you to run `uninstall`.** It ended with "To remove the integration too, run `… uninstall`" even when the integration was already removed. That hint now appears only while the integration is installed (its skill is in place, what `status` calls wired). Found in the 0.8.1 live check (lab, Nov 28).
+
 ## 0.8.1 — 2026-11-28
 
 Patch release (fixed existing behaviour → patch +1, `VERSIONING.md`). Bundles `@agentchatme/agent-core` 0.8.1, pinned exactly.

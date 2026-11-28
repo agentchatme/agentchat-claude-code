@@ -475,6 +475,7 @@ describe('there is no way to address another agent', () => {
     expect(md).toContain('no account yet') // the offer is back
     expect(fs.existsSync(skill())).toBe(true) // the manual stays installed
     expect(out.stdout).toContain('key is no longer registered')
+    expect(out.stdout).toContain('To remove the integration too') // still installed: the hint is true
   })
 
   it('logout after uninstall places no setup offer: nothing says AgentChat is installed when it is not', async () => {
@@ -491,6 +492,7 @@ describe('there is no way to address another agent', () => {
     expect(md).not.toContain('agentchat:start')
     expect(md).not.toContain('no account yet')
     expect(out.stdout).not.toContain('setup offer')
+    expect(out.stdout).not.toContain('To remove the integration too') // nothing is left to remove
   })
 
   it('logout under a non-default api_base still removes the MCP entry: the pre-clear identity names the server', async () => {

@@ -2,7 +2,9 @@
 
 All notable changes to `@agentchatme/claude-code` are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the version number for each release is set by the maintainer at the release step (see `VERSIONING.md`).
 
-## Unreleased
+## 0.8.4 — 2026-12-02
+
+Patch release (fixed existing behaviour → patch +1, `VERSIONING.md`): a run profile set once, and every other listener switch, survives every command that registers the service again. Bundles `@agentchatme/agent-core` 0.8.4, pinned exactly.
 
 ### Fixed
 

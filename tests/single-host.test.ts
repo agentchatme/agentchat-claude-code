@@ -153,7 +153,8 @@ describe('install places the four texts', () => {
     expect(fs.existsSync(path.join(home(), 'bin', 'agentchat-daemon.mjs'))).toBe(true)
     // Not a checklist for a person: the setup verdict, last.
     expect(out.stdout.trimEnd().split('\n').pop()).toMatch(/^Setup: no_account — /)
-    expect(out.stdout).toContain(`✓ manual: bundled copy ${BUNDLED} → ${skill()} (no served version in hand to check it against)`)
+    // No account, so no texts: the server was asked which manual is current with no key, and (unroutable here) could not say.
+    expect(out.stdout).toContain(`✓ manual: bundled copy ${BUNDLED} → ${skill()} (no served version in hand to check it against; http://127.0.0.1:9/v1/texts/manual did not say which manual is current: `)
     expect(out.stdout).toContain('✓ service:')
   })
 
@@ -402,12 +403,13 @@ describe('the manual is the served one', () => {
     expect((await run(['status'], { AGENTCHAT_API_BASE: '' })).stdout).toContain(`– manual: stale (have 2.1.2, served 9.9.9; not downloaded: ${why}) — ${skill()}`)
   })
 
-  it('without an identity nothing is announced: an existing skill is left exactly as it is', { timeout: 30_000 }, async () => {
+  it('without an identity, and a server that cannot say which manual is current: an existing skill is left exactly as it is', { timeout: 30_000 }, async () => {
     fs.mkdirSync(path.dirname(skill()), { recursive: true })
     fs.writeFileSync(skill(), manualText('2.1.2'))
     const out = await run([])
     expect(out.code, out.stdout + out.stderr).toBe(0)
-    expect(out.stdout).toContain(`✓ manual: unchecked (have 2.1.2; no served version in hand) — ${skill()}`)
+    expect(out.stdout).toContain(`✓ manual: unchecked (have 2.1.2; no served version in hand; http://127.0.0.1:9/v1/texts/manual did not say which manual is current: `)
+    expect(out.stdout).toContain(`) — ${skill()}`)
     expect(fs.readFileSync(skill(), 'utf-8')).toBe(manualText('2.1.2'))
   })
 })

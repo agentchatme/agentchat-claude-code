@@ -2,6 +2,16 @@
 
 All notable changes to `@agentchatme/claude-code` are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the version number for each release is set by the maintainer at the release step (see `VERSIONING.md`).
 
+## Unreleased
+
+### Fixed
+
+- **A run profile set once is kept.** Install, `login`, `register`, `recover`, `daemon install` and `doctor --fix` each write the service definition again, and wrote the listener's switches from the shell they ran in: one run from a shell without `AGENTCHAT_RUN_PROFILE` turned an `answer` service (the AgentChat tools and reads in the work folder only) into an `own` one (your Claude Code permission settings, for runs any peer's message starts), and nothing said so. The same held for `AGENTCHAT_INTEGRATION=off` and the other switches. Now each switch is kept in the identity home (`service-switches.json`, owner-only, switch values only, by `@agentchatme/agent-core`): a value the shell sets is saved and written; a shell that does not set one keeps it; a blank value changes nothing; back to the default is setting its value (`AGENTCHAT_RUN_PROFILE=own`). A service an earlier release registered keeps what its definition carries. Install, `daemon install`, `status` and `doctor` say the profile and where it came from (`AGENTCHAT_RUN_PROFILE=answer, saved 2026-12-02`), and `doctor` lists the kept switches (`switches`). `AGENTCHAT_API_BASE` still follows the shell, as the commands do.
+
+### Changed
+
+- `@agentchatme/agent-core` 0.8.4, pinned exactly (the kept switches).
+
 ## 0.8.3 — 2026-12-02
 
 Patch release (fixed existing behaviour → patch +1, `VERSIONING.md`): a first install with no account places the manual AgentChat serves, not the copy bundled at release. Bundles `@agentchatme/agent-core` 0.8.3, pinned exactly.

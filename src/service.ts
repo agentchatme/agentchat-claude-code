@@ -20,8 +20,10 @@ import {
   markAlwaysOnInstalledVersion,
   clearAlwaysOnInstalledVersion,
   newerRelease,
+  serviceSwitches,
+  type ServiceSwitches,
 } from '@agentchatme/agent-core'
-import { identityHome, serviceEnv, serviceLabel, supersededServiceLabels } from './host.js'
+import { identityHome, SERVICE_SWITCHES, serviceEnv, serviceLabel, supersededServiceLabels } from './host.js'
 import { VERSION } from './version.js'
 
 const DAEMON_REL = path.join('bin', 'agentchat-daemon.mjs')
@@ -60,7 +62,18 @@ export interface EnsureResult {
 }
 
 function serviceOpts() {
-  return { label: serviceLabel(), home: identityHome(), entry: stableDaemonPath(), env: serviceEnv(), supersedes: supersededServiceLabels() }
+  return { label: serviceLabel(), home: identityHome(), entry: stableDaemonPath(), env: serviceEnv(), supersedes: supersededServiceLabels(), switches: { names: SERVICE_SWITCHES } }
+}
+
+/**
+ * The listener's switches as a registration from this shell would write them
+ * (agent-core's kept switches: set here, else saved, else what the installed
+ * service carried, else the default), each with where it comes from. Reads only.
+ */
+export function keptSwitches(): ServiceSwitches {
+  const switches = serviceSwitches(serviceOpts())
+  if (switches === null) throw new Error('the service keeps no switches')
+  return switches
 }
 
 /**
@@ -114,6 +127,7 @@ export function listenerServiceCurrent(): boolean {
  */
 export function removeListenerService(): void {
   const home = identityHome()
-  uninstallService({ label: serviceLabel(), home, supersedes: supersededServiceLabels() })
+  // The definition about to go may be the only record of a switch an earlier release captured: agent-core keeps it first.
+  uninstallService({ label: serviceLabel(), home, supersedes: supersededServiceLabels(), switches: { names: SERVICE_SWITCHES } })
   clearAlwaysOnInstalledVersion(home)
 }

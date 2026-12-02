@@ -6,6 +6,11 @@ import {
   alwaysOnState,
   createIdentityCommands,
   DEFAULT_API_BASE,
+  describeRunProfileOrigin,
+  describeServiceSwitches,
+  describeSwitchOrigin,
+  switchReading,
+  RUN_PROFILE_ENV,
   DEFAULT_RUN_PROFILE,
   fetchServedTexts,
   integrationDisabledBy,
@@ -23,6 +28,7 @@ import {
   renderDeclinedBlock,
   PEER_RUN_WARNING,
   resolveRunProfile,
+  SWITCH_CHANGE_HINT,
   workdirExposesHome,
   writeOfferAt,
   type DoctorCheck,
@@ -34,13 +40,14 @@ import {
   type PlacementReport,
   type RunProfile,
   type ServedManual,
+  type ServiceSwitches,
   type StatusContext,
 } from '@agentchatme/agent-core'
 import { claudeAnswerFallbackWorkdir, inexpressibleDenyPaths } from '@agentchatme/agent-core/presets'
 import { CLIENT, identityHome, anchorFile, claudeConfigOverride, invocation, LABEL, legacyRunWorkdirFor, resolveRunWorkdir, runWorkdirFor } from './host.js'
 import { checkPlacement, hostedToolsProblem, placeAll, placementMark, placementProblemOf, skillPresent, unplaceIdentity, type PlacementIdentity } from './placement.js'
 import { ClaudeRunner, claudeSignIn, deniedAncestorOf, denyReadPathsFor, guardsHomeWorkdir, inspectClaudeRuntime, OWN_PROFILE_LINE, OWN_PROFILE_WARNING, profileNote, profileSummary } from './runner.js'
-import { ensureListenerService, listenerServiceCurrent, type EnsureResult } from './service.js'
+import { ensureListenerService, keptSwitches, listenerServiceCurrent, type EnsureResult } from './service.js'
 import { VERSION } from './version.js'
 import { homeIdentity } from './home-identity.js'
 
@@ -126,6 +133,7 @@ const profile: HostProfile = {
       serviceCheck(ctx.fix === true),
       workdirCheck(ctx.fix === true),
       profileCheck(),
+      switchesCheck(),
       // The runner's own gate needs a working, signed-in Claude Code first; the checks above say when it is not.
       ...(runtime.every((c) => c.verdict === 'PASS') ? [await preflightCheck()] : []),
       integrationCheck(),
@@ -142,6 +150,11 @@ const profile: HostProfile = {
     const lines = ['Placement:', ...checkPlacement(identity, ctx.manual).map((c) => `  ${placementMark(c)} ${c.name}: ${c.detail}`)]
     const workdir = workdirCheck(false)
     lines.push(`  ${workdir.verdict === 'PASS' ? '✓' : '✗'} run workdir: ${workdir.detail}`)
+    // What a peer-started run may do, and where that comes from (set here, saved, the installed service's, or the default).
+    const settings = runSettings()
+    lines.push(`  ${settled(settings) ? '✓' : '✗'} run profile: ${settings.profile}${profileNote(settings.profile)} (${profileOrigin(settings)})`)
+    const others = settings.switches.readings.filter((r) => r.name !== RUN_PROFILE_ENV && r.value !== null).map(describeSwitchOrigin)
+    if (others.length > 0) lines.push(`  switches kept for the service: ${others.join('; ')}`)
     if (identity) {
       const reach = await hostedMcpReachCheck()
       lines.push(`  ${reach.verdict === 'PASS' ? '✓' : '✗'} hosted MCP: ${reach.detail}`)
@@ -221,27 +234,50 @@ function serviceCheck(fix: boolean): DoctorCheck {
 }
 
 /**
- * The profile and work folder runs use: the daemon's own, from its status file
- * (it records both), when it has written one; this shell's switches otherwise
- * (install, `daemon install` and `doctor --fix` write the service from them).
- * `differs` names what this shell would change on the next of those.
+ * The profile and work folder runs use. The kept switches say what the
+ * service is written with (agent-core: set in this shell, else saved, else
+ * what the installed service carried, else the default); the daemon's own
+ * status file says what it runs now, and is what is shown once it has written
+ * one. `differs` names what the next install, login, register, recover,
+ * `daemon install` or `doctor --fix` would change: a value this shell sets,
+ * or a kept value the daemon does not run yet.
  */
-function runSettings(): { profile: RunProfile; workdir: string; source: 'daemon' | 'shell'; differs: string | null } {
+function runSettings(): { profile: RunProfile; workdir: string; source: 'daemon' | 'kept'; differs: string | null; switches: ServiceSwitches } {
   const configDir = claudeConfigOverride()
-  const shell = { profile: resolveRunProfile(), workdir: resolveRunWorkdir(configDir) }
+  const switches = keptSwitches()
+  const kept = { profile: resolveRunProfile(switches.env), workdir: resolveRunWorkdir(configDir, switches.env) }
   const status = readIntegrationStatus(identityHome())
-  if (status === null || !isRunProfile(status.profile)) return { ...shell, source: 'shell', differs: null }
-  const recorded = { profile: status.profile, workdir: status.workdir ?? shell.workdir }
+  if (status === null || !isRunProfile(status.profile)) return { ...kept, source: 'kept', differs: null, switches }
+  const recorded = { profile: status.profile, workdir: status.workdir ?? kept.workdir }
   const changes = [
-    recorded.profile !== shell.profile ? `profile ${shell.profile}` : null,
-    path.resolve(recorded.workdir) !== shell.workdir ? `work folder ${shell.workdir}` : null,
+    recorded.profile !== kept.profile ? `profile ${kept.profile}` : null,
+    path.resolve(recorded.workdir) !== kept.workdir ? `work folder ${kept.workdir}` : null,
   ].filter((c): c is string => c !== null)
-  return { ...recorded, source: 'daemon', differs: changes.length > 0 ? changes.join(' and ') : null }
+  return { ...recorded, source: 'daemon', differs: changes.length > 0 ? changes.join(' and ') : null, switches }
 }
 
-/** ` (the daemon's; … from this shell would set …)` when the daemon's settings are not this shell's. */
+/** ` (the daemon's; … the next registration would set …)` when the daemon does not run the kept settings. */
 function settingsNote(settings: ReturnType<typeof runSettings>): string {
-  return settings.differs !== null ? ` (the daemon's, from its status; install, \`daemon install\` or \`doctor --fix\` from this shell would set ${settings.differs})` : ''
+  return settings.differs !== null ? ` (the daemon's, from its status; the next install, login, register, recover, \`daemon install\` or \`doctor --fix\` would set ${settings.differs})` : ''
+}
+
+/**
+ * Whether the profile shown is what is kept and written: the daemon runs it,
+ * the switches file reads, and no value set in this shell is waiting for the
+ * next registration.
+ */
+function settled(settings: ReturnType<typeof runSettings>): boolean {
+  return settings.differs === null && settings.switches.unreadable === null && switchReading(settings.switches, RUN_PROFILE_ENV).source !== 'set_here'
+}
+
+/**
+ * Where the profile shown comes from: the kept switch (`AGENTCHAT_RUN_PROFILE=answer,
+ * saved 2026-12-02`), or, when the daemon runs something else, that and what
+ * is kept, which the next registration writes.
+ */
+function profileOrigin(settings: ReturnType<typeof runSettings>): string {
+  const origin = describeRunProfileOrigin(settings.switches)
+  return settings.differs === null ? origin : `the daemon's, from its status; kept: ${origin}; the next install, login, register, recover, \`daemon install\` or \`doctor --fix\` would set ${settings.differs}`
 }
 
 /** The runner the daemon builds, for the settings it runs with (`runSettings`). */
@@ -264,15 +300,27 @@ function daemonRunner(settings: ReturnType<typeof runSettings> = runSettings()):
  */
 export function profileCheck(): DoctorCheck {
   const settings = runSettings()
-  const note = settingsNote(settings)
+  const origin = profileOrigin(settings)
   if (settings.profile === 'work' || settings.profile === 'full') {
-    return { name: 'run-profile', verdict: 'WARN', detail: `${settings.profile}: ${PEER_RUN_WARNING}${note} (AGENTCHAT_RUN_PROFILE; ${DEFAULT_RUN_PROFILE} is the default)` }
+    return { name: 'run-profile', verdict: 'WARN', detail: `${settings.profile}: ${PEER_RUN_WARNING} (${origin}; ${DEFAULT_RUN_PROFILE} is the default)` }
   }
-  const verdict = settings.differs !== null ? 'WARN' : 'PASS'
+  const verdict = settled(settings) ? 'PASS' : 'WARN'
   const workdir = daemonRunner(settings).workdir()
   // A string compare: the pinned engine names the profiles.
-  if ((settings.profile as string) === 'own') return { name: 'run-profile', verdict, detail: `own: ${OWN_PROFILE_LINE}; ${OWN_PROFILE_WARNING} (runs work in ${workdir})${note}` }
-  return { name: 'run-profile', verdict, detail: `answer: ${profileSummary('answer', workdir)}${note}` }
+  if ((settings.profile as string) === 'own') return { name: 'run-profile', verdict, detail: `own: ${OWN_PROFILE_LINE}; ${OWN_PROFILE_WARNING} (runs work in ${workdir}; ${origin})` }
+  return { name: 'run-profile', verdict, detail: `answer: ${profileSummary('answer', workdir)} (${origin})` }
+}
+
+/**
+ * The switches kept for the service (`service-switches.json`): each one that
+ * has a value and where it came from, and how one changes. WARN when the file
+ * cannot be read (the run profile is then `answer`).
+ */
+export function switchesCheck(): DoctorCheck {
+  const switches = keptSwitches()
+  const lines = describeServiceSwitches(switches)
+  if (switches.unreadable !== null) return { name: 'switches', verdict: 'WARN', detail: `${lines.join('; ')} — ${SWITCH_CHANGE_HINT}` }
+  return { name: 'switches', verdict: 'PASS', detail: `${lines.length > 0 ? lines.join('; ') : 'none set: each switch is at its default'} (${switches.file}) — ${SWITCH_CHANGE_HINT}` }
 }
 
 /**
@@ -313,7 +361,7 @@ export function workdirCheck(fix: boolean): DoctorCheck {
         guardsHomeWorkdir(settings.profile)
           ? `${settings.profile} runs work in ${claudeAnswerFallbackWorkdir(configDir)} instead`
           : "a run started by a peer's message there can see everything under it"
-      }; point AGENTCHAT_RUN_CWD at a folder of its own (or unset it for ${runWorkdirFor(configDir)}), then \`${invocation()} daemon install\``,
+      }; point AGENTCHAT_RUN_CWD at a folder of its own (or set it to the default, ${runWorkdirFor(configDir)}), then \`${invocation()} daemon install\``,
     }
   }
   const denied = deniedAncestorOf(workdir, denyReadPathsFor(configDir))
@@ -321,7 +369,7 @@ export function workdirCheck(fix: boolean): DoctorCheck {
     return {
       name: 'run-workdir',
       verdict: 'WARN',
-      detail: `${workdir}${note} is inside ${denied}, which runs may not read — point AGENTCHAT_RUN_CWD outside it (or unset it for ${runWorkdirFor(configDir)}), then \`${invocation()} daemon install\``,
+      detail: `${workdir}${note} is inside ${denied}, which runs may not read — point AGENTCHAT_RUN_CWD outside it (or set it to the default, ${runWorkdirFor(configDir)}), then \`${invocation()} daemon install\``,
     }
   }
   // The key store inside the work folder, where no deny rule can carry it: a run there can read the key.
@@ -330,7 +378,7 @@ export function workdirCheck(fix: boolean): DoctorCheck {
     return {
       name: 'run-workdir',
       verdict: 'WARN',
-      detail: `${workdir}${note} contains ${uncarried.join(' and ')}, where the key is, and no read-deny rule can carry ${uncarried.length === 1 ? 'it' : 'them'} here (Windows, or a comma or whitespace in the path): a run working there can read the key — point AGENTCHAT_RUN_CWD at a folder of its own (or unset it for ${runWorkdirFor(configDir)}), then \`${invocation()} daemon install\``,
+      detail: `${workdir}${note} contains ${uncarried.join(' and ')}, where the key is, and no read-deny rule can carry ${uncarried.length === 1 ? 'it' : 'them'} here (Windows, or a comma or whitespace in the path): a run working there can read the key — point AGENTCHAT_RUN_CWD at a folder of its own (or set it to the default, ${runWorkdirFor(configDir)}), then \`${invocation()} daemon install\``,
     }
   }
   const legacy = legacyRunWorkdirFor(configDir)
@@ -368,7 +416,7 @@ function integrationCheck(): DoctorCheck {
   // Every daemon rewrites its status while it runs — one standing by or waiting to serve again too — so an old file is a daemon that is down.
   const age = integrationStatusAge(status) ?? Number.POSITIVE_INFINITY
   if (age > 3 * 60_000) return { name: 'integration', verdict: 'FAIL', detail: `status last written ${Math.round(age / 60_000)} min ago — the daemon is not running` }
-  if (status.socket === 'off') return { name: 'integration', verdict: 'PASS', detail: `${integrationDisabledBy() ?? INTEGRATION_ENV}=off — resident, holding no socket` }
+  if (status.socket === 'off') return { name: 'integration', verdict: 'PASS', detail: `${integrationDisabledBy(keptSwitches().env) ?? INTEGRATION_ENV}=off — resident, holding no socket` }
   // A home that cannot serve gave the agent up (no socket, no run): what it said and what clears it,
   // as the shared `runs` check above says it in full.
   const gaveUp = status.unservable ?? null

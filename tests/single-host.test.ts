@@ -609,12 +609,12 @@ describe('there is no way to address another agent', () => {
     expect(flat).toContain('gives own and answer runs ~/.claude/agentchat-answer-workdir')
   })
 
-  it('the help says the previous switch name is still read, when its removal is scheduled, and that switches are captured again on every install', async () => {
+  it('the help says the previous switch name is still read, when its removal is scheduled, and that a switch set once is kept', async () => {
     // AGENTCHAT_DOORBELL is the switch's previous name: a compatibility reader, its removal scheduled for 2027-02-01.
     const out = await run(['--help'])
     const flat = out.stdout.replace(/\s+/g, ' ')
     expect(flat).toContain('AGENTCHAT_DOORBELL=off, the previous name, is still read; its removal is scheduled for 2027-02-01; AGENTCHAT_INTEGRATION wins when both are set')
-    expect(flat).toContain('captured into the service from the shell that runs install, `daemon install` or `doctor --fix`')
+    expect(flat).toContain('set one in the shell that runs install, login, register, recover, `daemon install` or `doctor --fix`, and it is written into the service and kept (service-switches.json in the identity home): a later command from a shell that does not set it keeps it')
     expect(out.stdout).not.toContain('this release')
   })
 
@@ -734,9 +734,13 @@ describe('doctor: what a peer-started run may do, and whether one can start', ()
 
   it('answer (the lock, set): the profile in plain words, and the runner’s own preflight passes', { timeout: 30_000 }, async () => {
     giveClaudeAnIdentity()
-    await run([])
-    const out = await run(['doctor'], { AGENTCHAT_RUN_PROFILE: 'answer' })
+    // Set where it is kept: at install (a value only in doctor's shell is a change not written yet, a WARN).
+    await run([], { AGENTCHAT_RUN_PROFILE: 'answer' })
+    const out = await run(['doctor'])
     expect(out.stdout).toContain(`PASS run-profile: answer: the AgentChat tools and reads inside ${path.join(sandbox, '.claude', 'agentchat-workdir')} only — no web, no shell, no other MCP server, no CLAUDE.md, memory or hooks`)
+    const pending = await run(['doctor'], { AGENTCHAT_RUN_PROFILE: 'work' })
+    expect(pending.stdout).toContain('WARN run-profile: work: ')
+    expect(pending.stdout).toContain('AGENTCHAT_RUN_PROFILE=work, set in this shell')
     expect(out.stdout).toContain('PASS run-preflight: the daemon can start a run')
   })
 
@@ -745,7 +749,7 @@ describe('doctor: what a peer-started run may do, and whether one can start', ()
     await run([])
     fs.writeFileSync(path.join(sandbox, '.claude', 'settings.json'), JSON.stringify({ permissions: { additionalDirectories: [path.join(sandbox, 'shared')] } }))
     const out = await run(['doctor'])
-    expect(out.stdout).toContain(`PASS run-profile: own: reply runs use your own Claude Code permission settings, with anything that would ask refused; runs started by peers' messages act with those permissions (runs work in ${path.join(sandbox, '.claude', 'agentchat-workdir')})`)
+    expect(out.stdout).toContain(`PASS run-profile: own: reply runs use your own Claude Code permission settings, with anything that would ask refused; runs started by peers' messages act with those permissions (runs work in ${path.join(sandbox, '.claude', 'agentchat-workdir')}; the default: no AGENTCHAT_RUN_PROFILE is saved)`)
     expect(out.stdout).toContain('PASS run-preflight: the daemon can start a run')
     const install = await run([])
     expect(install.stdout).toContain("profile own — reply runs use your own Claude Code permission settings, with anything that would ask refused; runs started by peers' messages act with those permissions")
@@ -767,8 +771,8 @@ describe('doctor: what a peer-started run may do, and whether one can start', ()
 
   it('a work folder that is the home folder: answer runs work in their own folder, and doctor says so', { timeout: 30_000 }, async () => {
     giveClaudeAnIdentity()
-    await run([])
-    const out = await run(['doctor'], { AGENTCHAT_RUN_CWD: sandbox, AGENTCHAT_RUN_PROFILE: 'answer' })
+    await run([], { AGENTCHAT_RUN_CWD: sandbox, AGENTCHAT_RUN_PROFILE: 'answer' })
+    const out = await run(['doctor'])
     expect(out.stdout).toContain(`WARN run-workdir: ${sandbox} is your home folder or contains it — answer runs work in ${path.join(sandbox, '.claude', 'agentchat-answer-workdir')} instead`)
     expect(out.stdout).toContain(`PASS run-profile: answer: the AgentChat tools and reads inside ${path.join(sandbox, '.claude', 'agentchat-answer-workdir')} only`)
   })
@@ -778,7 +782,7 @@ describe('doctor: what a peer-started run may do, and whether one can start', ()
     await run([])
     const out = await run(['doctor'], { AGENTCHAT_RUN_CWD: sandbox })
     expect(out.stdout).toContain(`WARN run-workdir: ${sandbox} is your home folder or contains it — own runs work in ${path.join(sandbox, '.claude', 'agentchat-answer-workdir')} instead`)
-    expect(out.stdout).toContain(`(runs work in ${path.join(sandbox, '.claude', 'agentchat-answer-workdir')})`)
+    expect(out.stdout).toContain(`(runs work in ${path.join(sandbox, '.claude', 'agentchat-answer-workdir')}; `)
   })
 
   it('runs failing for a runtime reason, and another listener serving the agent, are said in doctor and status', { timeout: 30_000 }, async () => {
@@ -852,7 +856,7 @@ describe('doctor: what a peer-started run may do, and whether one can start', ()
     await run([])
     fs.writeFileSync(path.join(home(), 'integration.status.json'), STATUS({ profile: 'work', workdir: path.join(sandbox, 'project'), runs_failed: 0, runs_ok: 3 }))
     const out = await run(['doctor'])
-    expect(out.stdout).toContain(`WARN run-profile: work: ${PEER_RUN_WARNING} (the daemon's, from its status; install, \`daemon install\` or \`doctor --fix\` from this shell would set profile ${DEFAULT_RUN_PROFILE} and work folder ${path.join(sandbox, '.claude', 'agentchat-workdir')})`)
+    expect(out.stdout).toContain(`WARN run-profile: work: ${PEER_RUN_WARNING} (the daemon's, from its status; kept: the default: no AGENTCHAT_RUN_PROFILE is saved; the next install, login, register, recover, \`daemon install\` or \`doctor --fix\` would set profile ${DEFAULT_RUN_PROFILE} and work folder ${path.join(sandbox, '.claude', 'agentchat-workdir')}; ${DEFAULT_RUN_PROFILE} is the default)`)
   })
 
   it('a work folder that contains the key store where no deny rule can carry it is said: a run there could read the key', { timeout: 30_000 }, async () => {

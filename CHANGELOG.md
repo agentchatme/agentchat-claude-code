@@ -2,6 +2,16 @@
 
 All notable changes to `@agentchatme/claude-code` are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the version number for each release is set by the maintainer at the release step (see `VERSIONING.md`).
 
+## Unreleased
+
+### Fixed
+
+- **A first install with no account places the manual AgentChat serves, not the copy bundled at release.** With no key there were no texts to say which manual is current, so the install wrote agent-core's bundled copy (2.4.29 in 0.8.2), and the agent read that older manual while it signed up. agent-core 0.8.3 asks the server which manual is current with no key (`GET /v1/texts/manual`) and downloads it with the same checks as before; when the server cannot be asked (offline), it places the bundled copy (now the served 2.4.50) and the install line says why.
+
+### Changed
+
+- `@agentchatme/agent-core` 0.8.3, pinned exactly; `agentchatme` ^1.13.0; `ws` 8.23.1 (GHSA-37g9-w4hg-h9qr).
+
 ## 0.8.2 — 2026-11-29
 
 Patch release (fixed existing behaviour → patch +1, `VERSIONING.md`). Bundles `@agentchatme/agent-core` 0.8.1, pinned exactly (unchanged).

@@ -281,30 +281,38 @@ describe.skipIf(!serviceOs)('daemon install captures the switches into the servi
     }
   })
 
-  // The upgrade path: a profile is captured only when it was set, so an install
-  // that set none runs whatever the engine's default is when its daemon starts
-  // (`own` from the engine that added it; `answer` before).
+  // The upgrade path: a profile is written only when one was set (here or
+  // before), so an install that never set one runs whatever the engine's
+  // default is when its daemon starts (`own` from the engine that added it;
+  // `answer` before).
   it('an install that sets no profile captures none: its daemon runs the engine’s default', async () => {
     const installed = await run(CLI, ['daemon', 'install'])
     expect(installed.code, installed.out).toBe(0)
     expect(fs.readFileSync(definitionPath('agentchatd-claude-code'), 'utf-8')).not.toContain('AGENTCHAT_RUN_PROFILE')
-    expect(installed.out).toContain(`with profile ${DEFAULT_RUN_PROFILE} while this machine is up — `)
+    expect(installed.out).toContain(`with profile ${DEFAULT_RUN_PROFILE} (the default: no AGENTCHAT_RUN_PROFILE is saved) while this machine is up — `)
   })
 
   // Pinned on purpose, so that changing it is a decision and not an accident:
-  // every install, `daemon install` and `doctor --fix` writes the definition
-  // again from the shell that runs it. A switch captured earlier is not
-  // carried forward — an `off` set at `daemon install` is gone after a plain
-  // install from a shell without it. `daemon disable` is the off that
-  // survives every install and `doctor --fix`.
-  it('a later install from a shell without the switch writes the definition without it; daemon disable is the off that survives', async () => {
+  // a switch is kept in the identity home (service-switches.json) and every
+  // install, `daemon install` and `doctor --fix` writes the definition from
+  // there. A shell that does not set it keeps it; only a shell that sets it
+  // changes it (0.8.2 and before dropped it: an `answer` profile became
+  // `own`). `daemon disable` is still the off that survives every install
+  // and `doctor --fix`.
+  it('a later install from a shell without the switch keeps it; a shell that sets it changes it; daemon disable is the off that survives', async () => {
     const label = definitionPath('agentchatd-claude-code')
     expect((await run(CLI, ['daemon', 'install'], { AGENTCHAT_INTEGRATION: 'off' })).code).toBe(0)
     expect(fs.readFileSync(label, 'utf-8')).toMatch(/AGENTCHAT_INTEGRATION(=|<\/key>\s*<string>)off/)
 
     const plain = await run(CLI, [])
     expect(plain.code, plain.out).toBe(0)
-    expect(fs.readFileSync(label, 'utf-8')).not.toContain('AGENTCHAT_INTEGRATION')
+    expect(fs.readFileSync(label, 'utf-8')).toMatch(/AGENTCHAT_INTEGRATION(=|<\/key>\s*<string>)off/)
+    expect(plain.out).toContain('AGENTCHAT_INTEGRATION=off — holding no socket')
+
+    const on = await run(CLI, ['daemon', 'install'], { AGENTCHAT_INTEGRATION: 'on' })
+    expect(on.code, on.out).toBe(0)
+    expect(fs.readFileSync(label, 'utf-8')).toMatch(/AGENTCHAT_INTEGRATION(=|<\/key>\s*<string>)on/)
+    expect(on.out).not.toContain('holds no socket')
 
     expect((await run(CLI, ['daemon', 'disable'])).code).toBe(0)
     expect(fs.existsSync(label)).toBe(false)

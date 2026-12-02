@@ -51,8 +51,8 @@ export function legacyRunWorkdirFor(configDirOverride: string | undefined): stri
 }
 
 /**
- * The workdir the daemon's runs use for a config: `AGENTCHAT_RUN_CWD` (captured
- * into the service at `daemon install`), else the default. A hand-run daemon's
+ * The workdir the daemon's runs use for a config: `AGENTCHAT_RUN_CWD` (a kept
+ * switch, written into the service), else the default. A hand-run daemon's
  * `--workdir` flag outranks both; the installed unit never passes one.
  */
 export function resolveRunWorkdir(configDirOverride: string | undefined, env: NodeJS.ProcessEnv = process.env): string {
@@ -153,41 +153,46 @@ export function hostCopy(): { invoke: string; label: string } {
 }
 
 /**
- * The switches captured into the service unit. `INTEGRATION_ENV_LEGACY` is the
- * switch's previous name, kept as a compatibility reader: the daemon still
- * reads it until 2027-02-01 (agent contract v1, section 7), so an operator who
- * still sets it must find it in the unit. It is agent-core's constant, not a
- * string here, so the day agent-core drops it this build breaks instead of
- * keeping dead code.
+ * The listener's switches. A launchd/systemd service does not inherit the
+ * login shell, so they are written into the service definition — from
+ * agent-core's kept switches (`service-switches.json` in the identity home),
+ * never straight from the shell: a value the shell running install, login,
+ * register, recover, `daemon install` or `doctor --fix` sets is an explicit
+ * change and is saved; a shell that does not set one keeps what is saved
+ * (`AGENTCHAT_RUN_PROFILE=answer npx -y @agentchatme/claude-code daemon
+ * install` stays `answer` through every later command). `own` (the default):
+ * reply runs use the user's own Claude Code permission settings, with
+ * anything that would ask refused; `answer` gives a run the AgentChat tools
+ * and reads inside its work folder only; with `work` or `full`, runs started
+ * by peers' messages can read and change this machine (`PEER_RUN_WARNING`).
+ *
+ * `INTEGRATION_ENV_LEGACY` is the off switch's previous name, kept as a
+ * compatibility reader: the daemon still reads it until 2027-02-01 (agent
+ * contract v1, section 7), so an operator who still sets it must find it in
+ * the unit. It is agent-core's constant, not a string here, so the day
+ * agent-core drops it this build breaks instead of keeping dead code.
  */
-const SERVICE_ENV_KEYS: readonly string[] = [
+export const SERVICE_SWITCHES: readonly string[] = [
   RUN_PROFILE_ENV,
   INTEGRATION_ENV,
   INTEGRATION_ENV_LEGACY,
   RUN_BUDGET_ENV,
   'AGENTCHAT_RUN_CWD',
   'AGENTCHAT_RUN_MAX_BUDGET_USD',
-  'AGENTCHAT_API_BASE',
 ]
 
 /**
- * Env the service must see. A launchd/systemd service does NOT inherit the
- * login shell, so the listener's switches are captured at install time:
- * `AGENTCHAT_RUN_PROFILE=work npx -y @agentchatme/claude-code daemon install`.
- * Only a profile that was set is captured: an install that set none gets the
- * engine's default whenever its daemon starts. `own` (the default): reply runs
- * use the user's own Claude Code permission settings, with anything that would
- * ask refused; `answer` gives a run the AgentChat tools and reads inside its
- * work folder only; with `work` or `full`, runs started by peers' messages can
- * read and change this machine (`PEER_RUN_WARNING`).
+ * The locations the service must see, from the shell that registers it:
+ * `CLAUDE_CONFIG_DIR` (which config, so which identity home) and
+ * `AGENTCHAT_API_BASE` (which server; the identity keeps its own in
+ * `credentials`, and commands read this from their shell, so the daemon
+ * follows the same shell). The switches are not here: `SERVICE_SWITCHES`.
  */
 export function serviceEnv(): Record<string, string> {
   const env: Record<string, string> = {}
   const configDir = claudeConfigOverride()
   if (configDir !== undefined) env['CLAUDE_CONFIG_DIR'] = configDir
-  for (const key of SERVICE_ENV_KEYS) {
-    const value = process.env[key]?.trim()
-    if (value !== undefined && value.length > 0) env[key] = value
-  }
+  const apiBase = process.env['AGENTCHAT_API_BASE']?.trim()
+  if (apiBase !== undefined && apiBase.length > 0) env['AGENTCHAT_API_BASE'] = apiBase
   return env
 }

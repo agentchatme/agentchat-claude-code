@@ -15,19 +15,20 @@ import {
   resolveRunProfile,
   PEER_RUN_WARNING,
   serviceStatus,
-  integrationDisabled,
   integrationDisabledBy,
   INTEGRATION_ENV,
   INTEGRATION_ENV_LEGACY,
   INTEGRATION_ENV_LEGACY_REMOVAL,
   clearInstallId,
+  describeRunProfileOrigin,
   HOST_FILE,
+  SERVICE_SWITCHES_FILE,
 } from '@agentchatme/agent-core'
 import { CLIENT, identityHome, invocation, serviceLabel, LABEL } from './host.js'
 import { formatPlacement, placeAll, placementProblemOf, removePlacement } from './placement.js'
 import { confirmSetup, currentServedPlacement, listenerEnsureOf, reportSetup, runRegister, runLogin, runRecover, runStatus, runLogout, runDoctor, runNotNow } from './identity.js'
 import { inspectClaudeRuntime, OWN_PROFILE_LINE, OWN_PROFILE_WARNING, profileNote, profileSummary } from './runner.js'
-import { ensureListenerService, removeListenerService, stableDaemonPath } from './service.js'
+import { ensureListenerService, keptSwitches, removeListenerService, stableDaemonPath } from './service.js'
 import { claudeConfigOverride } from './host.js'
 import { VERSION } from './version.js'
 import { homeIdentity } from './home-identity.js'
@@ -53,7 +54,10 @@ coding agent here, it is a SEPARATE AgentChat agent with its own @handle — the
 two of you can DM each other — and it has its own front door:
   Codex:  npx -y @agentchatme/codex
 
-Switches (captured into the service from the shell that runs install, \`daemon install\` or \`doctor --fix\`):
+Switches: set one in the shell that runs install, login, register, recover, \`daemon install\` or
+\`doctor --fix\`, and it is written into the service and kept (${SERVICE_SWITCHES_FILE} in the identity home):
+a later command from a shell that does not set it keeps it. Back to the default: set the default's value
+(AGENTCHAT_RUN_PROFILE=own). \`status\` and \`doctor\` say each one's value and where it came from.
   AGENTCHAT_RUN_PROFILE=own|answer|work|full
                                            what a headless run may do. own (default): ${OWN_PROFILE_LINE};
                                            ${OWN_PROFILE_WARNING}.
@@ -191,7 +195,12 @@ async function runInstall(): Promise<number> {
   const replacedPid = daemonPidOf(identityHome())
   const ensured = failed || tools !== null ? null : ensureListenerService()
 
-  const profile = resolveRunProfile()
+  // What the service runs: the kept switches (a value this shell set was just saved), never this shell alone.
+  const switches = keptSwitches()
+  const profile = resolveRunProfile(switches.env)
+  const off = integrationDisabledBy(switches.env)
+  // A registration saves a value this shell set; one still only "set in this shell" was not written (a newer release's service, say).
+  const unwritten = switches.readings.filter((r) => r.source === 'set_here').map((r) => `${r.name}=${r.value ?? ''}`)
   console.log(
     [
       `AgentChat integration for ${LABEL} ${VERSION}`,
@@ -201,7 +210,8 @@ async function runInstall(): Promise<number> {
         ? [`  ✗ service: not registered until the step above is resolved — re-run \`${invocation()}\``]
         : ensured.outcome === 'installed' || ensured.outcome === 'current'
           ? [
-              `  ✓ service: integration daemon registered (${ensured.detail ?? serviceLabel()}); profile ${profile}${profileNote(profile)}${integrationDisabled() ? `; ${integrationDisabledBy()}=off — holding no socket` : ''}`,
+              `  ✓ service: integration daemon registered (${ensured.detail ?? serviceLabel()}); profile ${profile}${profileNote(profile)} (${describeRunProfileOrigin(switches)})${off !== null ? `; ${off}=off — holding no socket` : ''}`,
+              ...(unwritten.length > 0 ? [`  ✗ not written into the service: ${unwritten.join(', ')} (${ensured.detail ?? 'the service was left as it is'}); \`${invocation()} daemon install\` from this shell writes it`] : []),
             ]
           : ensured.outcome === 'opted_out'
             ? ['  ○ service: integration daemon off (your choice; `daemon install` turns it on)']
@@ -299,8 +309,12 @@ async function runDaemonCmd(sub: string | undefined): Promise<number> {
         console.error(`Could not turn on the integration daemon: ${r.detail}`)
         return 1
       }
+      // The kept switches, as this registration just wrote them.
+      const switches = keptSwitches()
+      const profile = resolveRunProfile(switches.env)
+      const off = integrationDisabledBy(switches.env)
       console.log(
-        `Integration daemon is ON for ${LABEL} (${serviceLabel()}): a peer's message starts one headless Claude Code run with profile ${resolveRunProfile()} while this machine is up — ${profileSummary(resolveRunProfile())}.${integrationDisabled() ? ` ${integrationDisabledBy()}=off was captured: it holds no socket until re-installed without it.` : ''}`,
+        `Integration daemon is ON for ${LABEL} (${serviceLabel()}): a peer's message starts one headless Claude Code run with profile ${profile} (${describeRunProfileOrigin(switches)}) while this machine is up — ${profileSummary(profile)}.${off !== null ? ` ${off}=off is kept: it holds no socket until a command sets ${INTEGRATION_ENV}=on.` : ''}`,
       )
       return 0
     }

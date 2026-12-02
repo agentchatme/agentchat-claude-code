@@ -110,7 +110,7 @@ export class ClaudeRunner extends PresetClaudeRunner {
         apiKey: () => answerRunKey(identityHome, apiBase, handle),
         clientVersion: VERSION,
       },
-      workdirAdvice: `Point AGENTCHAT_RUN_CWD outside it, or unset it for the default ${runWorkdirFor(options.configDir)}, then re-run \`${invocation()} daemon install\``,
+      workdirAdvice: `Point AGENTCHAT_RUN_CWD outside it, or set it to the default, ${runWorkdirFor(options.configDir)}, then re-run \`${invocation()} daemon install\``,
     })
   }
 }

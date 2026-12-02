@@ -25,7 +25,7 @@
     "prepublishOnly": "pnpm run type-check && pnpm run test"
   },
   "devDependencies": {
-    "@agentchatme/agent-core": "0.8.3",
+    "@agentchatme/agent-core": "0.8.4",
     "@types/node": "^22.19.17",
     "agentchatme": "^1.13.0",
     "tsup": "^8.5.1",

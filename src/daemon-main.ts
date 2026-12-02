@@ -75,8 +75,8 @@ async function main(argv: string[] = process.argv.slice(2)): Promise<number> {
   // integration's own home keeps a hand-run daemon honest.
   const home = values.home !== undefined ? path.resolve(values.home) : identityHome()
   const configDir = claudeConfigOverride()
-  // The unit passes no `--workdir`: runs work in AGENTCHAT_RUN_CWD (captured at
-  // install) or, by default, BESIDE the identity home — never inside it, since
+  // The unit passes no `--workdir`: runs work in AGENTCHAT_RUN_CWD (a kept
+  // switch, in the unit) or, by default, BESIDE the identity home — never inside it, since
   // every run's file tools are denied the identity home (runner.ts).
   const workdir = values.workdir !== undefined ? path.resolve(values.workdir) : resolveRunWorkdir(configDir)
   const profile = resolveRunProfile()

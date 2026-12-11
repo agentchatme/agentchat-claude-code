@@ -405,10 +405,10 @@ export function workdirCheck(fix: boolean): DoctorCheck {
   const removed = fix ? removeEmptyFolders(former, workdir) : []
   const left = foldersLeft(former, workdir)
   const words = workdirWords(settings)
-  // A kept AGENTCHAT_RUN_CWD that names a former default is read as no choice: said, so the kept switch does not mislead.
-  const keptCwd = settings.switches.env[RUN_CWD_ENV]?.trim()
+  // A kept AGENTCHAT_RUN_CWD that names a former default is read as no choice, and the next registration drops it: said, so the kept switch does not mislead.
+  const dropped = (settings.switches.dropped ?? []).find((d) => d.name === RUN_CWD_ENV)
   const notes = [
-    ...(keptCwd !== undefined && keptCwd.length > 0 && former.some((dir) => sameFolder(dir, path.resolve(keptCwd))) ? [`the kept ${RUN_CWD_ENV}=${keptCwd} names a former default, so it is read as no choice`] : []),
+    ...(dropped !== undefined ? [`the kept ${RUN_CWD_ENV}=${dropped.value} names a former default, so it is read as no choice (\`${invocation()} doctor --fix\` or the next install drops it)`] : []),
     ...(removed.length > 0 ? [`removed the empty former default ${removed.join(', ')}`] : []),
     // Not broken: a folder runs no longer use, with what an earlier run left in it.
     ...left.map((dir) => {
@@ -488,7 +488,7 @@ function leaseCheck(): DoctorCheck | null {
 
 /** What `ensureListenerService` did, as the engine's setup flow reads it. */
 export function listenerEnsureOf(result: EnsureResult): ListenerEnsure {
-  return { outcome: result.outcome, detail: result.outcome === 'opted_out' ? null : (result.detail ?? null) }
+  return { outcome: result.outcome, detail: result.outcome === 'opted_out' ? null : (result.detail ?? null), ...(result.notes !== undefined ? { notes: result.notes } : {}) }
 }
 
 const commands = createIdentityCommands(profile)

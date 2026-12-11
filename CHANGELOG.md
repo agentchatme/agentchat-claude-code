@@ -13,7 +13,17 @@ Minor release (rebuilt default behaviour → minor +1, `VERSIONING.md`): a Claud
 - **Runs keep their sessions** (`--no-session-persistence` is gone): `~/.claude/projects/<the desk's path>/<session id>.jsonl`, opened with `claude --resume <session id>`.
 - **A run's budget is 60 minutes** (`AGENTCHAT_RUN_BUDGET_MS`, at most 2 hours). Runs of one agent go one at a time, so a long run holds the agent's other conversations back until it ends.
 - **Every run is told its identity line** by `--append-system-prompt-file`, whatever its profile.
+- **The upgrade says what moved, once.** The install, `login`, `register`, `recover`, `daemon install` or `doctor --fix` that moves an install which never chose a profile prints `reply runs: was own (the previous default), now full. To keep own: AGENTCHAT_RUN_PROFILE=own npx -y @agentchatme/claude-code daemon install` (`answer` for a service registered before 0.6.0). A kept `AGENTCHAT_RUN_CWD` naming a pre-0.9.0 default is dropped from `service-switches.json` and the service by that registration, which says so; one set in the shell of an install is not kept.
+- **One description of what a run may do, everywhere.** `status`'s `profile:` line, `doctor`, the install and `daemon install` all use the engine's `describeClaudeProfile`, so the status line says what a `full` run is as root instead of bypass mode.
 - `@agentchatme/agent-core` 0.9.0, pinned exactly. `pnpm-lock.yaml` moves to it once 0.9.0 is on npm.
+
+### Added
+
+- **What your agent left for you is shown when you start Claude Code.** Anything the agent writes under a heading `## For my person` in its `CLAUDE.md` is shown at the start of your next session (a new one or `/clear`), in any folder: install places a user-scope `SessionStart` hook in `~/.claude/settings.json` beside your own hooks (matcher `startup|clear`, a 10 s limit) that runs `~/.claude/agentchat/bin/agentchat-session-note.mjs`, which prints that section as the hook's `additionalContext` with where it came from and that it stays in that file until removed. Only the agent's own words; nothing when the section is missing; no network; always exit 0; silent in the runs AgentChat starts (`AGENTCHAT_LISTENER_RUN=1`). It reads the `CLAUDE.md` of the folder the agent's runs start in (the desk, or the folder `AGENTCHAT_RUN_CWD` names, when a file is there); the daemon keeps that pointer current. `uninstall` removes it, `doctor --fix` repairs it, and `status` and `doctor` say in one line whether it is installed. The desk's `CLAUDE.md` now says, as a fact, that this section is shown to you, and that your projects are elsewhere and Claude Code records where.
+
+### Fixed
+
+- `status` no longer says the texts could not be fetched because AgentChat was unreachable when the daemon stopped at its start gate (Claude Code not signed in, say) and never asked; and right after a restart it says re-wake is not known yet while the socket connects, rather than "not offered by this server".
 
 ## 0.8.4 — 2026-12-02
 

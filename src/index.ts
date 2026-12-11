@@ -215,6 +215,7 @@ async function runInstall(): Promise<number> {
         : ensured.outcome === 'installed' || ensured.outcome === 'current'
           ? [
               `  ✓ service: integration daemon registered (${ensured.detail ?? serviceLabel()}); profile ${profile}${profileNote(profile)} (${describeRunProfileOrigin(switches)})${off !== null ? `; ${off}=off — holding no socket` : ''}`,
+              ...(ensured.notes ?? []).map((note) => `    ${note}`),
               ...(unwritten.length > 0 ? [`  ✗ not written into the service: ${unwritten.join(', ')} (${ensured.detail ?? 'the service was left as it is'}); \`${invocation()} daemon install\` from this shell writes it`] : []),
             ]
           : ensured.outcome === 'opted_out'
@@ -320,6 +321,7 @@ async function runDaemonCmd(sub: string | undefined): Promise<number> {
       console.log(
         `Integration daemon is ON for ${LABEL} (${serviceLabel()}): a peer's message starts one headless Claude Code run with profile ${profile} (${describeRunProfileOrigin(switches)}) while this machine is up — ${profileSummary(profile)}.${off !== null ? ` ${off}=off is kept: it holds no socket until a command sets ${INTEGRATION_ENV}=on.` : ''}`,
       )
+      for (const note of r.notes ?? []) console.log(note)
       return 0
     }
     case 'disable':

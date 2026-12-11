@@ -1,6 +1,8 @@
 import { parseArgs } from 'node:util'
 import * as path from 'node:path'
-import { log, resolveRunProfile, ensureInstallId, readRememberedHost, removeEmptyFolders, telemetryOff, type IntegrationClient, type RunWorkdir } from '@agentchatme/agent-core'
+import * as fs from 'node:fs'
+import { log, resolveRunProfile, ensureInstallId, readRememberedHost, removeEmptyFolders, sessionNoteScriptPath, telemetryOff, writeSessionNotePointer, type IntegrationClient, type RunWorkdir } from '@agentchatme/agent-core'
+import { describeClaudeProfile } from '@agentchatme/agent-core/presets'
 import { runIntegration, type RunnerFactory, type RunnerIdentity } from '@agentchatme/agent-core/daemon'
 import { anchorFile, CLIENT, claudeConfigOverride, formerRunWorkdirsFor, identityHome, LABEL, runWorkdirFor, skillPath } from './host.js'
 import { ClaudeRunner, removeAnswerRunFiles, runPointer } from './runner.js'
@@ -61,6 +63,22 @@ function daemonClient(home: string): IntegrationClient {
   return { ...client, ...(installId !== null ? { installId } : {}), ...(host !== null ? { host } : {}) }
 }
 
+/**
+ * The session-start note reads the notes file of the folder this agent's runs
+ * start in: the daemon, which knows that folder, keeps the pointer on it
+ * (install and `doctor --fix` write it too). Only where the note is installed
+ * (its script is there). Never fails the daemon.
+ */
+function followSessionNote(home: string, handle: string, workdir: string): void {
+  try {
+    if (!fs.existsSync(sessionNoteScriptPath(home))) return
+    const file = path.join(workdir, 'CLAUDE.md')
+    if (writeSessionNotePointer(home, { handle, file })) log.info(`the session-start note now reads ${file}`)
+  } catch (err) {
+    log.warn(`could not update the session-start note's pointer: ${err instanceof Error ? err.message : String(err)}`)
+  }
+}
+
 async function main(argv: string[] = process.argv.slice(2)): Promise<number> {
   let values: { home?: string | undefined; workdir?: string | undefined }
   try {
@@ -89,12 +107,16 @@ async function main(argv: string[] = process.argv.slice(2)): Promise<number> {
     // The runner's own name and label (`ClaudeRunner.name`, `.label`), for status before any identity is known.
     name: 'claude',
     label: LABEL,
+    // What its runs may do, as status says it before any identity is known (the runner's `profileLine` after).
+    profileLine: describeClaudeProfile(profile),
     create: (identity: RunnerIdentity) => {
       const { removed } = removeAnswerRunFiles(identity.home)
       if (removed.length > 0) log.info(`removed ${removed.length} file(s) an interrupted run left in ${identity.home}`)
       const former = removeEmptyFolders(formerRunWorkdirsFor(configDir), identity.workdir)
       if (former.length > 0) log.info(`removed the empty former work folder(s) ${former.join(', ')}: runs start at ${identity.workdir} now`)
-      return new ClaudeRunner({ configDir, workdir: identity.workdir, profile, identityHome: identity.home, apiBase: identity.apiBase, handle: identity.handle })
+      const runner = new ClaudeRunner({ configDir, workdir: identity.workdir, profile, identityHome: identity.home, apiBase: identity.apiBase, handle: identity.handle })
+      followSessionNote(identity.home, identity.handle, runner.workdir())
+      return runner
     },
   }
   // Assigned, not written in place: the pinned engine's RunnerFactory may not know `label` yet.

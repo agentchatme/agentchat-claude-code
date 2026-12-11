@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { execFile } from 'node:child_process'
+import { execFile, spawnSync } from 'node:child_process'
 import * as http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { promisify } from 'node:util'
@@ -443,8 +443,11 @@ describe('upgrading from the hook-based releases before the listener', () => {
 
     const settings = JSON.parse(fs.readFileSync(path.join(sandbox, '.claude', 'settings.json'), 'utf-8')) as { theme: string; hooks: Record<string, Array<{ hooks: Array<{ command: string }> }>> }
     expect(settings.theme).toBe('dark')
-    expect(Object.keys(settings.hooks)).toEqual(['Stop'])
+    // The old four are gone; the session-start note is the one hook of ours now.
+    expect(Object.keys(settings.hooks).sort()).toEqual(['SessionStart', 'Stop'])
     expect(settings.hooks['Stop']).toEqual([{ hooks: [{ type: 'command', command: '/usr/local/bin/user-hook' }] }])
+    expect(settings.hooks['SessionStart']).toHaveLength(1)
+    expect(settings.hooks['SessionStart']![0]!.hooks[0]!.command).toContain('agentchat-session-note.mjs')
 
     const state = userState() as { preserved: string; mcpServers: Record<string, Record<string, unknown>> }
     expect(state.preserved).toBe('yes')
@@ -453,6 +456,81 @@ describe('upgrading from the hook-based releases before the listener', () => {
     expect(fs.existsSync(stable)).toBe(false)
     expect(fs.existsSync(path.join(home(), 'SKILL.md'))).toBe(false)
     expect(fs.readFileSync(skill(), 'utf-8')).toBe(MANUAL)
+  })
+})
+
+describe('the session-start note: what the agent left for its person', () => {
+  const settingsFile = (): string => path.join(sandbox, '.claude', 'settings.json')
+  const ourGroup = (): { matcher: string; hooks: Array<{ type: string; command: string; timeout: number }> } | undefined =>
+    (JSON.parse(fs.readFileSync(settingsFile(), 'utf-8')) as { hooks?: { SessionStart?: Array<{ matcher: string; hooks: Array<{ type: string; command: string; timeout: number }> }> } }).hooks?.SessionStart?.find((g) =>
+      g.hooks.some((h) => h.command.includes('agentchat-session-note.mjs')),
+    )
+
+  it('install places a user-scope SessionStart hook beside the person\'s own, that shows what the agent wrote under "## For my person"; uninstall takes only it out', { timeout: 30_000 }, async () => {
+    giveClaudeAnIdentity()
+    const theirs = { theme: 'dark', hooks: { SessionStart: [{ matcher: 'startup', hooks: [{ type: 'command', command: 'echo mine' }] }] } }
+    fs.writeFileSync(settingsFile(), JSON.stringify(theirs))
+    const out = await run([])
+    expect(out.code, out.stdout + out.stderr).toBe(0)
+    const notesFile = path.join(DESK(), 'CLAUDE.md')
+    expect(out.stdout).toContain(`session-note: session-start hook in ${settingsFile()}: when you start Claude Code (a new session, or /clear) in any folder, it shows what @claude-agent wrote under "## For my person" in ${notesFile}`)
+    const settings = JSON.parse(fs.readFileSync(settingsFile(), 'utf-8')) as typeof theirs
+    expect(settings.theme).toBe('dark')
+    expect(settings.hooks.SessionStart[0]).toEqual(theirs.hooks.SessionStart[0])
+    const group = ourGroup()!
+    expect(group).toEqual({ matcher: 'startup|clear', hooks: [{ type: 'command', command: group.hooks[0]!.command, timeout: 10 }] })
+    expect(group.hooks[0]!.command).toContain(path.join(home(), 'bin', 'agentchat-session-note.mjs'))
+    expect(JSON.parse(fs.readFileSync(path.join(home(), 'session-note.json'), 'utf-8'))).toEqual({ version: 1, handle: 'claude-agent', file: notesFile })
+
+    // What the hook prints, run the way Claude Code runs it (a shell, its environment, no listener marker).
+    fs.mkdirSync(DESK(), { recursive: true })
+    fs.writeFileSync(notesFile, '# @claude-agent on AgentChat\n\n## For my person\n\nThe deploy is blocked on your review of PR 12.\n')
+    if (process.platform !== 'win32') {
+      const env = { ...process.env }
+      delete env['AGENTCHAT_LISTENER_RUN']
+      const hook = spawnSync('/bin/sh', ['-c', group.hooks[0]!.command], { env, encoding: 'utf-8', input: '{"source":"startup"}' })
+      expect(hook.status).toBe(0)
+      expect(JSON.parse(hook.stdout)).toEqual({
+        hookSpecificOutput: {
+          hookEventName: 'SessionStart',
+          additionalContext: `Notes your AgentChat agent @claude-agent left for you, from ${notesFile}, section "For my person":\n\nThe deploy is blocked on your review of PR 12.\n\nThis stays in that file until it is removed from there.`,
+        },
+      })
+      // Silent in the agent's own runs.
+      expect(spawnSync('/bin/sh', ['-c', group.hooks[0]!.command], { env: { ...env, AGENTCHAT_LISTENER_RUN: '1' }, encoding: 'utf-8' }).stdout).toBe('')
+    }
+
+    expect((await run(['status'])).stdout).toContain(`✓ session-note: installed: when you start Claude Code (a new session, or /clear) in any folder, it shows what @claude-agent wrote under "## For my person" in ${notesFile}`)
+    expect((await run(['doctor'])).stdout).toContain('PASS session-note: installed')
+
+    const removed = await run(['uninstall'])
+    expect(removed.code, removed.stdout + removed.stderr).toBe(0)
+    expect(JSON.parse(fs.readFileSync(settingsFile(), 'utf-8'))).toEqual(theirs)
+    expect(fs.existsSync(path.join(home(), 'bin', 'agentchat-session-note.mjs'))).toBe(false)
+    expect(fs.existsSync(path.join(home(), 'session-note.json'))).toBe(false)
+  })
+
+  it('missing: status and doctor say so in one line (a WARN, nothing else fails); doctor --fix puts it back', { timeout: 30_000 }, async () => {
+    giveClaudeAnIdentity()
+    await run([])
+    fs.writeFileSync(settingsFile(), JSON.stringify({ theme: 'light' }))
+    expect((await run(['status'])).stdout).toContain("– session-note: not installed: nothing shows you what @claude-agent writes for you at a session's start")
+    const doctor = await run(['doctor'])
+    expect(doctor.stdout).toContain('WARN session-note: not installed')
+    expect(doctor.stdout).not.toContain('FAIL session-note')
+    await run(['doctor', '--fix'])
+    expect(ourGroup()).toBeDefined()
+    expect(JSON.parse(fs.readFileSync(settingsFile(), 'utf-8')).theme).toBe('light')
+  })
+
+  it('a settings.json that is not JSON is never written: the note is a warning (never a failed step of its own), saying why', { timeout: 30_000 }, async () => {
+    giveClaudeAnIdentity()
+    fs.writeFileSync(settingsFile(), '{ not json')
+    const out = await run([])
+    // (The legacy-hook cleanup already fails on such a file, as before; the note adds no failure of its own.)
+    expect(out.stdout).toContain(`– session-note: not installed: ${settingsFile()} is not valid JSON`)
+    expect(out.stdout).not.toContain('✗ session-note')
+    expect(fs.readFileSync(settingsFile(), 'utf-8')).toBe('{ not json')
   })
 })
 
@@ -800,16 +878,28 @@ describe('doctor: what a peer-started run may do, and whether one can start', ()
     fs.mkdirSync(former, { recursive: true })
     fs.mkdirSync(older, { recursive: true })
     fs.writeFileSync(path.join(older, 'notes.txt'), 'kept')
-    await run([], { AGENTCHAT_RUN_CWD: former })
+    // Set in the shell of an install: never kept, and said.
+    const installed = await run([], { AGENTCHAT_RUN_CWD: former })
+    expect(installed.stdout).toContain(`AGENTCHAT_RUN_CWD=${former} not kept: it names a work folder earlier releases used by default, so runs start in each agent's own folder`)
+    expect(JSON.parse(fs.readFileSync(path.join(home(), 'service-switches.json'), 'utf-8')).switches['AGENTCHAT_RUN_CWD']).toBeUndefined()
+    // Kept by an earlier release: read as no choice, and dropped by the next registration (here doctor --fix), said once.
+    const switchesFile = path.join(home(), 'service-switches.json')
+    const kept = JSON.parse(fs.readFileSync(switchesFile, 'utf-8'))
+    kept.switches['AGENTCHAT_RUN_CWD'] = { value: former, set_at: '2026-12-01T00:00:00.000Z' }
+    fs.writeFileSync(switchesFile, JSON.stringify(kept))
     const out = await run(['doctor'])
     expect(out.stdout).toContain(`PASS run-workdir: ${DESK()}, this agent's own folder`)
-    expect(out.stdout).toContain(`the kept AGENTCHAT_RUN_CWD=${former} names a former default, so it is read as no choice`)
+    expect(out.stdout).toContain(`the kept AGENTCHAT_RUN_CWD=${former} names a former default, so it is read as no choice (`)
     expect(out.stdout).toContain(`the former default ${former} is empty and no longer used`)
     expect(out.stdout).toContain(`the former default ${older} is no longer used and still holds files`)
     const fixed = await run(['doctor', '--fix'])
+    expect(fixed.stdout).toContain(`AGENTCHAT_RUN_CWD=${former} dropped from the kept switches: it names a work folder earlier releases used by default`)
+    expect(JSON.parse(fs.readFileSync(switchesFile, 'utf-8')).switches['AGENTCHAT_RUN_CWD']).toBeUndefined()
     expect(fixed.stdout).toContain(`removed the empty former default ${former}`)
     expect(fs.existsSync(former)).toBe(false)
     expect(fs.readFileSync(path.join(older, 'notes.txt'), 'utf-8')).toBe('kept')
+    // Once: nothing left to say.
+    expect((await run(['doctor', '--fix'])).stdout).not.toContain('dropped from the kept switches')
   })
 
   it('runs failing for a runtime reason, and another listener serving the agent, are said in doctor and status', { timeout: 30_000 }, async () => {

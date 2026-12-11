@@ -1,8 +1,8 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
-import { agentDesk, FULL_PROFILE_LINE, manualPointer, type AgentDesk, type ManualPointer, type RunProfile } from '@agentchatme/agent-core'
+import { agentDesk, manualPointer, type AgentDesk, type ManualPointer, type RunProfile } from '@agentchatme/agent-core'
 import { homeIdentity } from './home-identity.js'
-import { ClaudeRunner as PresetClaudeRunner, CLAUDE_FULL_AS_ROOT_LINE, claudeBypassRefusedAsRoot, claudeMcpConfigPath, type ClaudeRunnerOptions } from '@agentchatme/agent-core/presets'
+import { ClaudeRunner as PresetClaudeRunner, claudeMcpConfigPath, describeClaudeProfile, type ClaudeRunnerOptions } from '@agentchatme/agent-core/presets'
 import { claudeUserStatePathFor, identityHomeFor, invocation } from './host.js'
 import { VERSION } from './version.js'
 
@@ -118,6 +118,8 @@ export class ClaudeRunner extends PresetClaudeRunner {
     super({
       ...rest,
       ...(desk !== undefined ? { desk } : {}),
+      // This integration places the session-start note: the desk's notes say so.
+      sessionNote: true,
       denyReadPaths: deny.includes(identityHome) ? deny : [identityHome, ...deny],
       answerMcp: {
         file: answerToolConfigFor(identityHome),
@@ -201,22 +203,14 @@ export const OWN_PROFILE_LINE = 'reply runs use your own Claude Code permission 
 /**
  * What a run of `profile` may do, in Claude Code's terms and plain words, for
  * install, `daemon install`, `status`, `doctor` and the help; `workdir` is
- * where an answer run reads. A value that is not a profile is described as
- * `answer`, which is what the engine makes of it. As root, where Claude Code
- * refuses its bypass mode, a `full` run is what the engine gives it there
- * (`CLAUDE_FULL_AS_ROOT_LINE`; the flags are decided in the engine's preset).
+ * where an answer run reads. The engine's `describeClaudeProfile`, the same
+ * words the daemon's runner writes into its status (`profile:`): as root,
+ * where Claude Code refuses its bypass mode, a `full` run is said as what the
+ * engine gives it there. A value that is not a profile is described as
+ * `answer`, which is what the engine makes of it.
  */
 export function profileSummary(profile: string, workdir?: string): string {
-  switch (profile) {
-    case 'full':
-      return claudeBypassRefusedAsRoot() ? CLAUDE_FULL_AS_ROOT_LINE : `Claude Code's bypass mode: ${FULL_PROFILE_LINE}`
-    case 'own':
-      return OWN_PROFILE_LINE
-    case 'work':
-      return 'the AgentChat tools plus the web, edits and shell in the work folder, with anything else that would ask refused'
-    default:
-      return `the AgentChat tools and reads inside ${workdir ?? "the run's work folder"} only — no web, no shell, no other MCP server, no CLAUDE.md, memory or hooks`
-  }
+  return describeClaudeProfile(profile, workdir !== undefined ? { workdir } : {})
 }
 
 /** ` — <what the profile does>` after a profile name (`profileSummary`). */

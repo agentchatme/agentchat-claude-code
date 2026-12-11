@@ -121,7 +121,7 @@ export function ensureListenerService(opts: { force?: boolean } = {}): EnsureRes
       }
       // A kept value that means nothing any more is taken out by registering again.
       const stale = (keptSwitches().dropped ?? []).some((d) => d.source === 'saved' || d.source === 'installed')
-      if (installed === VERSION && !stale && serviceDefinitionCurrent(service)) return { ok: true, outcome: 'current', detail: serviceLabel() }
+      if (installed === VERSION && !stale && daemonBundleCurrent() && serviceDefinitionCurrent(service)) return { ok: true, outcome: 'current', detail: serviceLabel() }
     }
     // Read before the registration writes them: what it changes is said once.
     const notes = notesFor(readAlwaysOnInstalledVersion(home), keptSwitches())
@@ -142,7 +142,24 @@ export function listenerServiceCurrent(): boolean {
   if (!alwaysOnWanted(home) || !fs.existsSync(service.entry)) return false
   const installed = readAlwaysOnInstalledVersion(home)
   if (installed !== null && newerRelease(installed, VERSION)) return true
-  return installed === VERSION && serviceDefinitionCurrent(service)
+  return installed === VERSION && daemonBundleCurrent() && serviceDefinitionCurrent(service)
+}
+
+/**
+ * Whether the durable daemon bundle is the one this install ships, byte for
+ * byte: a package rebuilt under the same version (a lab or rc build) ships
+ * another, which a version check alone would leave unplaced. True when there
+ * is nothing shipped beside this bundle to compare with.
+ */
+export function daemonBundleCurrent(): boolean {
+  const shipped = shippedDaemonPath()
+  const stable = stableDaemonPath()
+  try {
+    if (!fs.existsSync(shipped) || path.resolve(shipped) === path.resolve(stable)) return true
+    return fs.readFileSync(shipped).equals(fs.readFileSync(stable))
+  } catch {
+    return false
+  }
 }
 
 /**

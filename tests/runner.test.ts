@@ -766,6 +766,7 @@ describe('full: the default, Claude Code’s bypass mode, at the agent’s desk'
     expect(notes).toContain(path.join(fakeHome, '.claude', 'projects'))
     // This integration places the session-start note, so its desks say what is shown to the person.
     expect(notes).toContain("Anything in this file under a heading `## For my person` is shown to @cc-agent's person when they next start Claude Code, in any folder.")
+    expect(notes).toContain('The final output of a run AgentChat starts is not shown to anyone; what is written under `## For my person` reaches the person.')
     // Its runs carry the listener marker, so that note stays silent in them.
     expect(run!.env.AGENTCHAT_LISTENER_RUN).toBe('1')
     expect(runFilesLeft(home)).toEqual([])

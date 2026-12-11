@@ -1,8 +1,8 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
-import { agentDesk, manualPointer, type AgentDesk, type ManualPointer, type RunProfile } from '@agentchatme/agent-core'
+import { agentDesk, manualPointer, sessionNoteFileShown, type AgentDesk, type ManualPointer, type RunProfile } from '@agentchatme/agent-core'
 import { homeIdentity } from './home-identity.js'
-import { ClaudeRunner as PresetClaudeRunner, claudeMcpConfigPath, describeClaudeProfile, type ClaudeRunnerOptions } from '@agentchatme/agent-core/presets'
+import { ClaudeRunner as PresetClaudeRunner, claudeHomeFor, claudeMcpConfigPath, describeClaudeProfile, type ClaudeRunnerOptions } from '@agentchatme/agent-core/presets'
 import { claudeUserStatePathFor, identityHomeFor, invocation } from './host.js'
 import { VERSION } from './version.js'
 
@@ -118,8 +118,10 @@ export class ClaudeRunner extends PresetClaudeRunner {
     super({
       ...rest,
       ...(desk !== undefined ? { desk } : {}),
-      // This integration places the session-start note: the desk's notes say so.
+      // This integration places the session-start note: the desk's notes say so,
+      // and while its hook is in place each run's prompt says where the run's words reach the person.
       sessionNote: true,
+      sessionNoteFile: () => sessionNoteFileShown(path.join(claudeHomeFor(options.configDir), 'settings.json'), identityHome, handle),
       denyReadPaths: deny.includes(identityHome) ? deny : [identityHome, ...deny],
       answerMcp: {
         file: answerToolConfigFor(identityHome),

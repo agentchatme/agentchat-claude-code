@@ -70,7 +70,7 @@ a later command from a shell that does not set it keeps it. Back to the default:
   ${INTEGRATION_ENV}=off                hold no socket, start no run; tools + manual stay
                                            (${INTEGRATION_ENV_LEGACY}=off, the previous name, is still read; its removal is
                                            scheduled for ${INTEGRATION_ENV_LEGACY_REMOVAL}; ${INTEGRATION_ENV} wins when both are set)
-  AGENTCHAT_RUN_BUDGET_MS                  kill a run past this (default 3600000, an hour; at most two hours)
+  AGENTCHAT_RUN_BUDGET_MS                  kill a run past this (default 3000000, 50 minutes; at most two hours)
   AGENTCHAT_RUN_CWD                        where runs start (default ~/agentchat-agents/<handle>, this agent's own folder,
                                            with a CLAUDE.md of notes Claude Code loads in every run); one that is your
                                            home folder or contains it gives runs the agent's own folder instead

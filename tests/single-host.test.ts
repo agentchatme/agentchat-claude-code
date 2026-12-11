@@ -701,7 +701,7 @@ describe('there is no way to address another agent', () => {
     expect(flat).toContain('An unknown value is answer.')
     expect(flat).toContain('permissions.additionalDirectories')
     expect(flat).toContain('AGENTCHAT_RUN_CWD where runs start (default ~/agentchat-agents/<handle>, this agent\'s own folder')
-    expect(flat).toContain('kill a run past this (default 3600000, an hour; at most two hours)')
+    expect(flat).toContain('kill a run past this (default 3000000, 50 minutes; at most two hours)')
     expect(flat).toContain('`claude --resume <session id>`')
     expect(flat).not.toMatch(/peers' messages can read|act with those permissions/)
   })

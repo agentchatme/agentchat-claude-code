@@ -773,6 +773,31 @@ describe('full: the default, Claude Code’s bypass mode, at the agent’s desk'
   })
 })
 
+describe('the line a run\'s prompt carries while the session-start note is in place', () => {
+  it('names the CLAUDE.md the hook reads and Claude Code, only while the hook is placed for this agent; none for answer; the runtime check keeps its fixed prompt', async () => {
+    const home = identityHomeFor(undefined)
+    signIn(home)
+    const desk = deskOf('cc-agent')!.dir
+    const runner = (profile: RunProfile) => new ClaudeRunner({ configDir: undefined, workdir: desk, profile, apiBase: API_BASE, handle: 'cc-agent', env: env() })
+    // Not placed: no line.
+    expect(runner('full').runNote()).toBeNull()
+    const settings = path.join(fakeHome, '.claude', 'settings.json')
+    const notes = path.join(desk, 'CLAUDE.md')
+    engine.writeSessionNotePointer(home, { handle: 'cc-agent', file: notes })
+    engine.placeSessionNoteHook(settings, home, engine.sessionNoteCommand(process.execPath, engine.sessionNoteScriptPath(home))!)
+    const LINE = `Your final output in this run is shown to no one. What you write under \`## For my person\` in ${notes} is shown to your person when they next start Claude Code.`
+    for (const profile of ['full', 'own', 'work'] as const) expect(runner(profile).runNote()).toBe(LINE)
+    expect(runner('answer').runNote()).toBeNull()
+    // Another agent's pointer: no line for this one.
+    engine.writeSessionNotePointer(home, { handle: 'someone-else', file: notes })
+    expect(runner('full').runNote()).toBeNull()
+    engine.writeSessionNotePointer(home, { handle: 'cc-agent', file: notes })
+    // Removed (uninstall): no line.
+    engine.removeSessionNoteHook(settings)
+    expect(runner('full').runNote()).toBeNull()
+  })
+})
+
 describe('full as root: Claude Code does not allow its bypass mode for root', () => {
   // Windows has no uid and Claude Code no root check there.
   it.skipIf(process.platform === 'win32')('the closest mode it allows: acceptEdits with the shell, edits and the web pre-approved, the user-scope server, the identity line; said in one plain line, a PASS', async () => {

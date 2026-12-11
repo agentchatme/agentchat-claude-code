@@ -773,29 +773,41 @@ describe('full: the default, Claude Code’s bypass mode, at the agent’s desk'
   })
 })
 
-describe('the line a run\'s prompt carries while the session-start note is in place', () => {
-  it('names the CLAUDE.md the hook reads and Claude Code, only while the hook is placed for this agent; none for answer; the runtime check keeps its fixed prompt', async () => {
+describe('the line a run gets while the session-start note is in place', () => {
+  it('goes into the run\'s appended system prompt after its identity line, naming the CLAUDE.md the hook reads; the prompt stays the served text; none for answer, none without the hook or for another agent\'s pointer', async () => {
     const home = identityHomeFor(undefined)
     signIn(home)
     const desk = deskOf('cc-agent')!.dir
     const runner = (profile: RunProfile) => new ClaudeRunner({ configDir: undefined, workdir: desk, profile, apiBase: API_BASE, handle: 'cc-agent', env: env() })
-    // Not placed: no line.
-    expect(runner('full').runNote()).toBeNull()
+    const run = async (profile: RunProfile, id: string) => {
+      const r = runner(profile)
+      expect(await r.preflight()).toEqual({ ok: true })
+      expect((await r.start({ kind: 'wake', prompt: 'SERVED PROMPT', runId: id, identityLine: IDENTITY_LINE, budgetMs: 10_000 })).state).toBe('ok')
+      const runs = readRuns(fake)
+      return runs[runs.length - 1]!
+    }
     const settings = path.join(fakeHome, '.claude', 'settings.json')
     const notes = path.join(desk, 'CLAUDE.md')
+    const LINE = `Your final output in this run is shown to no one. What you write under \`## For my person\` in ${notes} is shown to your person when they next start Claude Code.`
+    // Not placed: the identity line alone.
+    expect((await run('full', 'n-0')).appendedSystemPrompt).toBe(`${IDENTITY_LINE}\n`)
     engine.writeSessionNotePointer(home, { handle: 'cc-agent', file: notes })
     engine.placeSessionNoteHook(settings, home, engine.sessionNoteCommand(process.execPath, engine.sessionNoteScriptPath(home))!)
-    const LINE = `Your final output in this run is shown to no one. What you write under \`## For my person\` in ${notes} is shown to your person when they next start Claude Code.`
-    for (const profile of ['full', 'own', 'work'] as const) expect(runner(profile).runNote()).toBe(LINE)
-    expect(runner('answer').runNote()).toBeNull()
+    for (const profile of ['full', 'own', 'work'] as const) {
+      const r = await run(profile, `n-${profile}`)
+      expect(r.appendedSystemPrompt).toBe(`${IDENTITY_LINE}\n\n${LINE}\n`)
+      expect(r.stdin).toBe('SERVED PROMPT')
+      expect(runner(profile).runNote()).toBeNull()
+    }
+    expect((await run('answer', 'n-answer')).appendedSystemPrompt).toBe(`${IDENTITY_LINE}\n`)
     // Another agent's pointer: no line for this one.
     engine.writeSessionNotePointer(home, { handle: 'someone-else', file: notes })
-    expect(runner('full').runNote()).toBeNull()
+    expect((await run('full', 'n-other')).appendedSystemPrompt).toBe(`${IDENTITY_LINE}\n`)
     engine.writeSessionNotePointer(home, { handle: 'cc-agent', file: notes })
     // Removed (uninstall): no line.
     engine.removeSessionNoteHook(settings)
-    expect(runner('full').runNote()).toBeNull()
-  })
+    expect((await run('full', 'n-removed')).appendedSystemPrompt).toBe(`${IDENTITY_LINE}\n`)
+  }, 60_000)
 })
 
 describe('full as root: Claude Code does not allow its bypass mode for root', () => {

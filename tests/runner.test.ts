@@ -9,6 +9,7 @@ import * as presets from '@agentchatme/agent-core/presets'
 import { AGENTCHAT_TOOL_ALLOW, claudeProjectsDirFor, claudeRunArgs, readDenyRules, workdirReadRules } from '@agentchatme/agent-core/presets'
 import { ClaudeRunner, OWN_PROFILE_LINE, answerRunKey, answerToolConfigFor, buildClaudeEnv, deniedAncestorOf, denyReadPathsFor, deskOf, profileNote, profileSummary, removeAnswerRunFiles, runPointer } from '../src/runner.js'
 import { claudeUserStatePathFor, formerRunWorkdirsFor, identityHomeFor, resolveRunWorkdir, runWorkdirFor } from '../src/host.js'
+import { profileCheck } from '../src/identity.js'
 import { VERSION } from '../src/version.js'
 import { installFakeClaude, readRuns, type FakeClaude, type FakeMcpConfig } from './helpers/fake-claude.js'
 
@@ -764,6 +765,42 @@ describe('full: the default, Claude Code’s bypass mode, at the agent’s desk'
     expect(notes).toContain('@cc-agent')
     expect(notes).toContain(path.join(fakeHome, '.claude', 'projects'))
     expect(runFilesLeft(home)).toEqual([])
+  })
+})
+
+describe('full as root: Claude Code does not allow its bypass mode for root', () => {
+  // Windows has no uid and Claude Code no root check there.
+  it.skipIf(process.platform === 'win32')('the closest mode it allows: acceptEdits with the shell, edits and the web pre-approved, the user-scope server, the identity line; said in one plain line, a PASS', async () => {
+    const home = identityHomeFor(undefined)
+    signIn(home)
+    const uid = vi.spyOn(process, 'getuid').mockReturnValue(0)
+    try {
+      const desk = deskOf('cc-agent')!.dir
+      const runner = new ClaudeRunner({ configDir: undefined, workdir: desk, profile: 'full', apiBase: API_BASE, handle: 'cc-agent', env: env({ AGENTCHAT_API_KEY: OTHER_KEY }) })
+      expect(await runner.preflight()).toEqual({ ok: true })
+      expect((await runner.start({ kind: 'wake', prompt: 'P', runId: 'root-1', identityLine: IDENTITY_LINE, budgetMs: 10_000 })).state).toBe('ok')
+      const [run] = readRuns(fake)
+      const argv = run!.argv
+      expect(argv).not.toContain('--dangerously-skip-permissions')
+      expect(argv.slice(argv.indexOf('--permission-mode'), argv.indexOf('--permission-mode') + 2)).toEqual(['--permission-mode', 'acceptEdits'])
+      expect(argv[argv.indexOf('--allowedTools') + 1]).toBe('mcp__agentchat__*,Read,Glob,Grep,WebSearch,WebFetch,Bash,Edit,Write,MultiEdit,NotebookEdit')
+      expect(argv[argv.indexOf('--disallowedTools') + 1]).toBe(readDenyRules(denyReadPathsFor(undefined)).join(','))
+      expect(profileSummary('full')).toBe("runs as root: Claude Code doesn't allow its bypass mode for root, so runs edit, use the shell and the web without asking")
+      for (const flag of ['--mcp-config', '--strict-mcp-config']) expect(argv).not.toContain(flag)
+      expect(run!.appendedSystemPrompt).toBe(`${IDENTITY_LINE}\n`)
+      // Nothing is set to get past Claude Code's own root check.
+      expect(run!.env['IS_SANDBOX']).toBeUndefined()
+      expect(run!.env.AGENTCHAT_API_KEY).toBeUndefined()
+      // doctor: one plain line, a PASS.
+      const check = profileCheck()
+      expect(check.verdict).toBe('PASS')
+      expect(check.detail).toContain("full: runs as root: Claude Code doesn't allow its bypass mode for root, so runs edit, use the shell and the web without asking (runs start in ")
+    } finally {
+      uid.mockRestore()
+    }
+    // Not root: bypass mode, said as such.
+    expect(profileSummary('full')).toBe("Claude Code's bypass mode: your agent can do on this computer what you can")
+    expect(profileCheck().verdict).toBe('PASS')
   })
 })
 

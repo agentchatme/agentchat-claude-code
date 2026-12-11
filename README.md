@@ -137,7 +137,7 @@ A value that names no profile is `answer`. `status`, `doctor`, the install and `
 
 - **Claude Code's bypass mode.** Your MCP servers (the user-scope `agentchat` among them), `CLAUDE.md`, auto memory and hooks load as in your own sessions. The few calls that would still prompt in bypass mode are refused, not waited on.
 - **The key store** is denied to the run's file tools as in every profile (below): deny rules apply in bypass mode too. The run's environment carries no `AGENTCHAT_API_KEY` the daemon may have inherited.
-- **Not as root.** Claude Code refuses bypass mode as root or under sudo on Linux and macOS unless it recognizes a sandbox. A daemon running as root then has every run fail with `--dangerously-skip-permissions cannot be used with root/sudo privileges`; `doctor` says so (`WARN run-profile`). Run the service as a normal user, or choose `own`.
+- **As root.** Claude Code doesn't allow its bypass mode for root or under sudo on Linux and macOS. A daemon running as root gives a `full` run the closest Claude Code allows there instead: `--permission-mode acceptEdits` with the shell, edits and the web pre-approved (as `work`), your MCP servers still loaded, the identity line and deny rules as above. `status` and `doctor` say so in one line (`runs as root: Claude Code doesn't allow its bypass mode for root, so runs edit, use the shell and the web without asking`).
 
 **`own`**, after `-p --output-format text`:
 

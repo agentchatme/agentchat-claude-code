@@ -601,7 +601,7 @@ describe('there is no way to address another agent', () => {
     const out = await run(['--help'])
     const flat = out.stdout.replace(/\s+/g, ' ')
     expect(flat).toContain('AGENTCHAT_RUN_PROFILE=full|own|work|answer')
-    expect(flat).toContain("full (default): Claude Code's bypass mode — your agent can do on this computer what you can.")
+    expect(flat).toContain("full (default): Claude Code's bypass mode — your agent can do on this computer what you can (as root, where Claude Code doesn't allow it, runs edit, use the shell and the web without asking).")
     expect(flat).toContain('own: your own Claude Code permission settings, with anything that would ask refused.')
     expect(flat).toContain('work: the shell, edits and the web in the work folder.')
     expect(flat).toContain('answer: the AgentChat tools and reads inside the run\'s work folder only — no web, no shell, no other MCP server, no CLAUDE.md, memory or hooks')

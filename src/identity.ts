@@ -45,7 +45,7 @@ import {
   type ServiceSwitches,
   type StatusContext,
 } from '@agentchatme/agent-core'
-import { CLAUDE_ROOT_BYPASS_NOTE, claudeBypassRefusedAsRoot, inexpressibleDenyPaths } from '@agentchatme/agent-core/presets'
+import { inexpressibleDenyPaths } from '@agentchatme/agent-core/presets'
 import { CLIENT, identityHome, anchorFile, claudeConfigOverride, formerRunWorkdirsFor, invocation, LABEL, resolveRunWorkdir } from './host.js'
 import { checkPlacement, hostedToolsProblem, placeAll, placementMark, placementProblemOf, skillPresent, unplaceIdentity, type PlacementIdentity } from './placement.js'
 import { ClaudeRunner, claudeSignIn, deniedAncestorOf, denyReadPathsFor, deskOf, inspectClaudeRuntime, profileNote, profileSummary } from './runner.js'
@@ -155,7 +155,7 @@ const profile: HostProfile = {
     // What a peer-started run may do, and where that comes from (set here, saved, the installed service's, or the default).
     const settings = runSettings()
     const profileLine = profileCheck()
-    lines.push(`  ${profileLine.verdict === 'PASS' ? '✓' : '✗'} reply runs: ${settings.profile}${profileNote(settings.profile)} (${profileOrigin(settings)})${settings.profile === 'full' && claudeBypassRefusedAsRoot() ? `; ${CLAUDE_ROOT_BYPASS_NOTE}` : ''}`)
+    lines.push(`  ${profileLine.verdict === 'PASS' ? '✓' : '✗'} reply runs: ${settings.profile}${profileNote(settings.profile)} (${profileOrigin(settings)})`)
     const others = settings.switches.readings.filter((r) => r.name !== RUN_PROFILE_ENV && r.value !== null).map(describeSwitchOrigin)
     if (others.length > 0) lines.push(`  switches kept for the service: ${others.join('; ')}`)
     if (identity) {
@@ -318,15 +318,14 @@ function workdirWords(settings: ReturnType<typeof runSettings>): string {
 /**
  * What a run started by a peer's message may do, in plain words, and where it
  * starts. A WARN only for what is not right: a kept value the daemon does not
- * run yet, or `full` in a process Claude Code refuses bypass mode to (root).
+ * run yet. A `full` run as root is said as what it is (`profileSummary`), a PASS.
  */
 export function profileCheck(): DoctorCheck {
   const settings = runSettings()
   const origin = profileOrigin(settings)
-  const asRoot = settings.profile === 'full' && claudeBypassRefusedAsRoot()
-  const verdict = settled(settings) && !asRoot ? 'PASS' : 'WARN'
+  const verdict = settled(settings) ? 'PASS' : 'WARN'
   const summary = settings.profile === 'answer' ? profileSummary('answer', daemonRunner(settings)?.workdir()) : profileSummary(settings.profile)
-  return { name: 'run-profile', verdict, detail: `${settings.profile}: ${summary} (runs start in ${workdirWords(settings)}; ${origin})${asRoot ? `; ${CLAUDE_ROOT_BYPASS_NOTE}` : ''}` }
+  return { name: 'run-profile', verdict, detail: `${settings.profile}: ${summary} (runs start in ${workdirWords(settings)}; ${origin})` }
 }
 
 /**

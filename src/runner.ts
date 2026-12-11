@@ -2,7 +2,7 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { agentDesk, FULL_PROFILE_LINE, manualPointer, type AgentDesk, type ManualPointer, type RunProfile } from '@agentchatme/agent-core'
 import { homeIdentity } from './home-identity.js'
-import { ClaudeRunner as PresetClaudeRunner, claudeMcpConfigPath, type ClaudeRunnerOptions } from '@agentchatme/agent-core/presets'
+import { ClaudeRunner as PresetClaudeRunner, CLAUDE_FULL_AS_ROOT_LINE, claudeBypassRefusedAsRoot, claudeMcpConfigPath, type ClaudeRunnerOptions } from '@agentchatme/agent-core/presets'
 import { claudeUserStatePathFor, identityHomeFor, invocation } from './host.js'
 import { VERSION } from './version.js'
 
@@ -202,12 +202,14 @@ export const OWN_PROFILE_LINE = 'reply runs use your own Claude Code permission 
  * What a run of `profile` may do, in Claude Code's terms and plain words, for
  * install, `daemon install`, `status`, `doctor` and the help; `workdir` is
  * where an answer run reads. A value that is not a profile is described as
- * `answer`, which is what the engine makes of it.
+ * `answer`, which is what the engine makes of it. As root, where Claude Code
+ * refuses its bypass mode, a `full` run is what the engine gives it there
+ * (`CLAUDE_FULL_AS_ROOT_LINE`; the flags are decided in the engine's preset).
  */
 export function profileSummary(profile: string, workdir?: string): string {
   switch (profile) {
     case 'full':
-      return `Claude Code's bypass mode: ${FULL_PROFILE_LINE}`
+      return claudeBypassRefusedAsRoot() ? CLAUDE_FULL_AS_ROOT_LINE : `Claude Code's bypass mode: ${FULL_PROFILE_LINE}`
     case 'own':
       return OWN_PROFILE_LINE
     case 'work':

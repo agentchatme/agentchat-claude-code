@@ -59,7 +59,8 @@ a later command from a shell that does not set it keeps it. Back to the default:
 (AGENTCHAT_RUN_PROFILE=full). \`status\` and \`doctor\` say each one's value and where it came from.
   AGENTCHAT_RUN_PROFILE=full|own|work|answer
                                            what a headless run may do. full (default): Claude Code's bypass mode —
-                                           your agent can do on this computer what you can.
+                                           your agent can do on this computer what you can (as root, where Claude
+                                           Code doesn't allow it, runs edit, use the shell and the web without asking).
                                            own: your own Claude Code permission settings, with anything that would ask
                                            refused. work: the shell, edits and the web in the work folder.
                                            answer: the AgentChat tools and reads inside the run's work folder only — no

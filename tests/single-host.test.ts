@@ -7,13 +7,11 @@ import * as crypto from 'node:crypto'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
-import { DEFAULT_RUN_PROFILE, MANUAL, manualVersion, PEER_RUN_WARNING, renderUnregisteredBlock, RUN_PROFILES } from '@agentchatme/agent-core'
+import { DEFAULT_RUN_PROFILE, MANUAL, manualVersion, renderUnregisteredBlock } from '@agentchatme/agent-core'
 import * as engine from '@agentchatme/agent-core'
 import { VERSION } from '../src/version.js'
 import { installFakeClaude, type FakeClaude } from './helpers/fake-claude.js'
 
-/** Whether the engine this build runs on has the `own` profile (the pin moves to it at the release step). */
-const ENGINE_HAS_OWN = (RUN_PROFILES as readonly string[]).includes('own')
 
 const exec = promisify(execFile)
 // Drives the publishable NPX bundle — the exact file users run.
@@ -133,6 +131,9 @@ function seedTextsCache(
     }),
   )
 }
+
+/** The agent's desk under the sandbox home: where its runs start. */
+const DESK = (): string => path.join(sandbox, 'agentchat-agents', 'claude-agent')
 
 function giveClaudeAnIdentity(line: (handle: string) => string = SERVED_LINE): void {
   fs.mkdirSync(home(), { recursive: true })
@@ -596,17 +597,20 @@ describe('there is no way to address another agent', () => {
     expect(fs.existsSync(creds())).toBe(true)
   })
 
-  it('the help says what each profile lets a peer-started run do, and where own and answer runs work', async () => {
+  it('the help says what each profile lets a peer-started run do, where runs start, and how a session is resumed', async () => {
     const out = await run(['--help'])
     const flat = out.stdout.replace(/\s+/g, ' ')
-    expect(flat).toContain('AGENTCHAT_RUN_PROFILE=own|answer|work|full')
-    expect(flat).toContain("own (default): reply runs use your own Claude Code permission settings, with anything that would ask refused; runs started by peers' messages act with those permissions.")
+    expect(flat).toContain('AGENTCHAT_RUN_PROFILE=full|own|work|answer')
+    expect(flat).toContain("full (default): Claude Code's bypass mode — your agent can do on this computer what you can.")
+    expect(flat).toContain('own: your own Claude Code permission settings, with anything that would ask refused.')
+    expect(flat).toContain('work: the shell, edits and the web in the work folder.')
     expect(flat).toContain('answer: the AgentChat tools and reads inside the run\'s work folder only — no web, no shell, no other MCP server, no CLAUDE.md, memory or hooks')
     expect(flat).toContain('An unknown value is answer.')
     expect(flat).toContain('permissions.additionalDirectories')
-    expect(flat).toContain(`work and full: ${PEER_RUN_WARNING}`)
-    expect(flat).toContain('AGENTCHAT_RUN_CWD')
-    expect(flat).toContain('gives own and answer runs ~/.claude/agentchat-answer-workdir')
+    expect(flat).toContain('AGENTCHAT_RUN_CWD where runs start (default ~/agentchat-agents/<handle>, this agent\'s own folder')
+    expect(flat).toContain('kill a run past this (default 3600000, an hour; at most two hours)')
+    expect(flat).toContain('`claude --resume <session id>`')
+    expect(flat).not.toMatch(/peers' messages can read|act with those permissions/)
   })
 
   it('the help says the previous switch name is still read, when its removal is scheduled, and that a switch set once is kept', async () => {
@@ -737,22 +741,31 @@ describe('doctor: what a peer-started run may do, and whether one can start', ()
     // Set where it is kept: at install (a value only in doctor's shell is a change not written yet, a WARN).
     await run([], { AGENTCHAT_RUN_PROFILE: 'answer' })
     const out = await run(['doctor'])
-    expect(out.stdout).toContain(`PASS run-profile: answer: the AgentChat tools and reads inside ${path.join(sandbox, '.claude', 'agentchat-workdir')} only — no web, no shell, no other MCP server, no CLAUDE.md, memory or hooks`)
+    expect(out.stdout).toContain(`PASS run-profile: answer: the AgentChat tools and reads inside ${DESK()} only — no web, no shell, no other MCP server, no CLAUDE.md, memory or hooks`)
     const pending = await run(['doctor'], { AGENTCHAT_RUN_PROFILE: 'work' })
     expect(pending.stdout).toContain('WARN run-profile: work: ')
     expect(pending.stdout).toContain('AGENTCHAT_RUN_PROFILE=work, set in this shell')
     expect(out.stdout).toContain('PASS run-preflight: the daemon can start a run')
   })
 
-  it.skipIf(!ENGINE_HAS_OWN)('own (the default): the profile in one line with the honest sentence; the preflight passes, and the additionalDirectories refusal is answer\'s alone', { timeout: 30_000 }, async () => {
+  it('full (the default): the profile in plain words, a PASS; runs start at the agent\'s desk; the preflight passes, and the additionalDirectories refusal is answer\'s alone', { timeout: 30_000 }, async () => {
     giveClaudeAnIdentity()
     await run([])
     fs.writeFileSync(path.join(sandbox, '.claude', 'settings.json'), JSON.stringify({ permissions: { additionalDirectories: [path.join(sandbox, 'shared')] } }))
     const out = await run(['doctor'])
-    expect(out.stdout).toContain(`PASS run-profile: own: reply runs use your own Claude Code permission settings, with anything that would ask refused; runs started by peers' messages act with those permissions (runs work in ${path.join(sandbox, '.claude', 'agentchat-workdir')}; the default: no AGENTCHAT_RUN_PROFILE is saved)`)
+    expect(out.stdout).toContain(`PASS run-profile: full: Claude Code's bypass mode: your agent can do on this computer what you can (runs start in ${DESK()}, this agent's own folder; the default: no AGENTCHAT_RUN_PROFILE is saved)`)
+    expect(out.stdout).toContain(`PASS run-workdir: ${DESK()}, this agent's own folder`)
     expect(out.stdout).toContain('PASS run-preflight: the daemon can start a run')
+    // The preflight made the desk and its notes.
+    expect(fs.readFileSync(path.join(DESK(), 'CLAUDE.md'), 'utf-8')).toContain('@claude-agent')
     const install = await run([])
-    expect(install.stdout).toContain("profile own — reply runs use your own Claude Code permission settings, with anything that would ask refused; runs started by peers' messages act with those permissions")
+    expect(install.stdout).toContain("profile full — Claude Code's bypass mode: your agent can do on this computer what you can")
+    const status = await run(['status'])
+    expect(status.stdout).toContain(`✓ runs start in: ${DESK()}, this agent's own folder`)
+    expect(status.stdout).toContain("✓ reply runs: full — Claude Code's bypass mode: your agent can do on this computer what you can")
+    // own is the operator's choice, said in one line, a PASS.
+    await run([], { AGENTCHAT_RUN_PROFILE: 'own' })
+    expect((await run(['doctor'])).stdout).toContain('PASS run-profile: own: reply runs use your own Claude Code permission settings, with anything that would ask refused (runs start in ')
   })
 
   it('permissions.additionalDirectories in the user’s settings: run-preflight FAILs naming the file, in the runner’s words', { timeout: 30_000 }, async () => {
@@ -766,23 +779,37 @@ describe('doctor: what a peer-started run may do, and whether one can start', ()
     // work is the operator's opt-in, and is not refused for it.
     const work = await run(['doctor'], { AGENTCHAT_RUN_PROFILE: 'work' })
     expect(work.stdout).toContain('PASS run-preflight')
-    expect(work.stdout).toContain(`WARN run-profile: work: ${PEER_RUN_WARNING}`)
+    // Pending (set in this shell only), not a warning about the profile.
+    expect(work.stdout).toContain('WARN run-profile: work: the AgentChat tools plus the web, edits and shell in the work folder')
   })
 
-  it('a work folder that is the home folder: answer runs work in their own folder, and doctor says so', { timeout: 30_000 }, async () => {
+  it('a work folder that is the home folder: runs of every profile start at the agent\'s desk instead, and doctor says so', { timeout: 30_000 }, async () => {
     giveClaudeAnIdentity()
     await run([], { AGENTCHAT_RUN_CWD: sandbox, AGENTCHAT_RUN_PROFILE: 'answer' })
     const out = await run(['doctor'])
-    expect(out.stdout).toContain(`WARN run-workdir: ${sandbox} is your home folder or contains it — answer runs work in ${path.join(sandbox, '.claude', 'agentchat-answer-workdir')} instead`)
-    expect(out.stdout).toContain(`PASS run-profile: answer: the AgentChat tools and reads inside ${path.join(sandbox, '.claude', 'agentchat-answer-workdir')} only`)
+    expect(out.stdout).toContain(`WARN run-workdir: ${sandbox} is your home folder or contains it — runs start in ${DESK()}, this agent's own folder, instead`)
+    expect(out.stdout).toContain(`PASS run-profile: answer: the AgentChat tools and reads inside ${DESK()} only`)
+    await run([], { AGENTCHAT_RUN_PROFILE: 'full' })
+    expect((await run(['doctor'])).stdout).toContain(`(runs start in ${DESK()}, this agent's own folder; `)
   })
 
-  it.skipIf(!ENGINE_HAS_OWN)('a work folder that is the home folder: own runs work in the same folder of their own', { timeout: 30_000 }, async () => {
+  it('a kept AGENTCHAT_RUN_CWD that names the former default moves to the desk; the empty former folder is removed on --fix, one with files is named', { timeout: 30_000 }, async () => {
     giveClaudeAnIdentity()
-    await run([])
-    const out = await run(['doctor'], { AGENTCHAT_RUN_CWD: sandbox })
-    expect(out.stdout).toContain(`WARN run-workdir: ${sandbox} is your home folder or contains it — own runs work in ${path.join(sandbox, '.claude', 'agentchat-answer-workdir')} instead`)
-    expect(out.stdout).toContain(`(runs work in ${path.join(sandbox, '.claude', 'agentchat-answer-workdir')}; `)
+    const former = path.join(sandbox, '.claude', 'agentchat-workdir')
+    const older = path.join(home(), 'daemon-workdir')
+    fs.mkdirSync(former, { recursive: true })
+    fs.mkdirSync(older, { recursive: true })
+    fs.writeFileSync(path.join(older, 'notes.txt'), 'kept')
+    await run([], { AGENTCHAT_RUN_CWD: former })
+    const out = await run(['doctor'])
+    expect(out.stdout).toContain(`PASS run-workdir: ${DESK()}, this agent's own folder`)
+    expect(out.stdout).toContain(`the kept AGENTCHAT_RUN_CWD=${former} names a former default, so it is read as no choice`)
+    expect(out.stdout).toContain(`the former default ${former} is empty and no longer used`)
+    expect(out.stdout).toContain(`the former default ${older} is no longer used and still holds files`)
+    const fixed = await run(['doctor', '--fix'])
+    expect(fixed.stdout).toContain(`removed the empty former default ${former}`)
+    expect(fs.existsSync(former)).toBe(false)
+    expect(fs.readFileSync(path.join(older, 'notes.txt'), 'utf-8')).toBe('kept')
   })
 
   it('runs failing for a runtime reason, and another listener serving the agent, are said in doctor and status', { timeout: 30_000 }, async () => {
@@ -856,7 +883,7 @@ describe('doctor: what a peer-started run may do, and whether one can start', ()
     await run([])
     fs.writeFileSync(path.join(home(), 'integration.status.json'), STATUS({ profile: 'work', workdir: path.join(sandbox, 'project'), runs_failed: 0, runs_ok: 3 }))
     const out = await run(['doctor'])
-    expect(out.stdout).toContain(`WARN run-profile: work: ${PEER_RUN_WARNING} (the daemon's, from its status; kept: the default: no AGENTCHAT_RUN_PROFILE is saved; the next install, login, register, recover, \`daemon install\` or \`doctor --fix\` would set profile ${DEFAULT_RUN_PROFILE} and work folder ${path.join(sandbox, '.claude', 'agentchat-workdir')}; ${DEFAULT_RUN_PROFILE} is the default)`)
+    expect(out.stdout).toContain(`WARN run-profile: work: the AgentChat tools plus the web, edits and shell in the work folder, with anything else that would ask refused (runs start in ${path.join(sandbox, 'project')}; the daemon's, from its status; kept: the default: no AGENTCHAT_RUN_PROFILE is saved; the next install, login, register, recover, \`daemon install\` or \`doctor --fix\` would set profile ${DEFAULT_RUN_PROFILE} and work folder ${DESK()})`)
   })
 
   it('a work folder that contains the key store where no deny rule can carry it is said: a run there could read the key', { timeout: 30_000 }, async () => {

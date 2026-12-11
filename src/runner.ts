@@ -1,9 +1,9 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
-import { manualPointer, PEER_RUN_WARNING, type ManualPointer, type RunProfile } from '@agentchatme/agent-core'
+import { agentDesk, FULL_PROFILE_LINE, manualPointer, type AgentDesk, type ManualPointer, type RunProfile } from '@agentchatme/agent-core'
 import { homeIdentity } from './home-identity.js'
 import { ClaudeRunner as PresetClaudeRunner, claudeMcpConfigPath, type ClaudeRunnerOptions } from '@agentchatme/agent-core/presets'
-import { claudeUserStatePathFor, identityHomeFor, invocation, runWorkdirFor } from './host.js'
+import { claudeUserStatePathFor, identityHomeFor, invocation } from './host.js'
 import { VERSION } from './version.js'
 
 // ─── One headless run of Claude Code, as THIS integration's agent ───────────
@@ -15,14 +15,18 @@ import { VERSION } from './version.js'
 // drift. What is this integration's own is which agent the runs act as and
 // what they must not read:
 //
-//   * `own` (the default: the agent itself, under the user's own Claude Code
-//     permission settings), `work` and `full` runs reach the hosted tools
+//   * `full` (the default: Claude Code's bypass mode), `own` (the user's own
+//     Claude Code permission settings) and `work` runs reach the hosted tools
 //     through the user-scope MCP server the installer registered
 //     (`mcp__agentchat__*`, its key from the headers helper), beside every
-//     other MCP server the user has, as in any session. An `own` run is also
+//     other MCP server the user has, as in any session. Every run is also
 //     given the served identity line (a `….identity.md` file in
 //     `<identity home>/presets/`, `--append-system-prompt-file`), whatever its
 //     CLAUDE.md holds.
+//   * Every run starts at the agent's desk, `~/agentchat-agents/<handle>`
+//     (or the folder `AGENTCHAT_RUN_CWD` names), with its `CLAUDE.md` notes
+//     written there on first use (agent-core's preset), and keeps its session
+//     like any of the user's.
 //   * An `answer` run (the lock, an explicit opt-in) loads the AgentChat
 //     server ALONE: the preset writes it a tool config of its own for that run
 //     (`<identity home>/presets/claude-code.mcp.<run id>.json`, owner-only,
@@ -77,9 +81,19 @@ export interface IntegrationRunnerOptions extends Omit<ClaudeRunnerOptions, 'den
    * starts, so a rotated key is followed; a file that by then names another
    * agent, or another API base, gives no key (no run): the daemon is about to
    * build a runner for that one, and a run must not send one agent's key to
-   * another's server.
+   * another's server. It also names the agent's desk (`agentDesk`).
    */
   readonly handle?: string
+}
+
+/** The agent's desk for `handle`, or none (no handle, or a value that is not one). */
+export function deskOf(handle: string | null | undefined): AgentDesk | undefined {
+  if (handle === undefined || handle === null) return undefined
+  try {
+    return agentDesk(handle)
+  } catch {
+    return undefined
+  }
 }
 
 /**
@@ -100,8 +114,10 @@ export class ClaudeRunner extends PresetClaudeRunner {
     const { apiBase, identityHome: given, handle, ...rest } = options
     const identityHome = given !== undefined ? path.resolve(given) : identityHomeFor(options.configDir)
     const deny = denyReadPathsFor(options.configDir)
+    const desk = rest.desk ?? deskOf(handle)
     super({
       ...rest,
+      ...(desk !== undefined ? { desk } : {}),
       denyReadPaths: deny.includes(identityHome) ? deny : [identityHome, ...deny],
       answerMcp: {
         file: answerToolConfigFor(identityHome),
@@ -110,7 +126,7 @@ export class ClaudeRunner extends PresetClaudeRunner {
         apiKey: () => answerRunKey(identityHome, apiBase, handle),
         clientVersion: VERSION,
       },
-      workdirAdvice: `Point AGENTCHAT_RUN_CWD outside it, or set it to the default, ${runWorkdirFor(options.configDir)}, then re-run \`${invocation()} daemon install\``,
+      workdirAdvice: `Point AGENTCHAT_RUN_CWD at a folder of its own (the default is the agent's own folder, ${desk?.dir ?? '~/agentchat-agents/<handle>'}), then re-run \`${invocation()} daemon install\``,
     })
   }
 }
@@ -166,8 +182,8 @@ export function removeAnswerRunFiles(identityHome: string): { removed: string[];
  * The line a run prompt ends with: where the manual is (the `agentchat`
  * skill). An `answer` run cannot open it — the skill file is outside its work
  * folder and it has no web — so its prompt ends with the served instruction
- * alone: the hosted tools and the served texts are everything it has. `own`,
- * `work` and `full` runs get the pointer: the skill by name (Claude Code's
+ * alone: the hosted tools and the served texts are everything it has. `full`,
+ * `own` and `work` runs get the pointer: the skill by name (Claude Code's
  * Skill tool opens it in any permission mode), its path and its address, as
  * their settings allow. The address is the one the served texts announce: the
  * daemon calls this with it for each run.
@@ -178,27 +194,24 @@ export function runPointer(profile: RunProfile, skill: string): ManualPointer {
 
 /**
  * What `own` does, in one line: the engine's `ownProfileLine('Claude Code')`
- * (tests/runner.test.ts holds the two equal once the engine has it).
+ * (tests/runner.test.ts holds the two equal).
  */
 export const OWN_PROFILE_LINE = 'reply runs use your own Claude Code permission settings, with anything that would ask refused'
 
-/** The honest sentence after it: the engine's `OWN_RUN_WARNING` (held equal the same way). */
-export const OWN_PROFILE_WARNING = "runs started by peers' messages act with those permissions"
-
 /**
- * What a run of `profile` may do, in Claude Code's terms, for install,
- * `daemon install`, `doctor` and the help; `workdir` is where an answer run
- * reads. A value that is not a profile is described as `answer`, which is
- * what the engine makes of it.
+ * What a run of `profile` may do, in Claude Code's terms and plain words, for
+ * install, `daemon install`, `status`, `doctor` and the help; `workdir` is
+ * where an answer run reads. A value that is not a profile is described as
+ * `answer`, which is what the engine makes of it.
  */
 export function profileSummary(profile: string, workdir?: string): string {
   switch (profile) {
-    case 'own':
-      return `${OWN_PROFILE_LINE}; ${OWN_PROFILE_WARNING}`
-    case 'work':
-      return `plus the web, edits and shell; ${PEER_RUN_WARNING}`
     case 'full':
-      return `Claude Code's bypass mode; ${PEER_RUN_WARNING}`
+      return `Claude Code's bypass mode: ${FULL_PROFILE_LINE}`
+    case 'own':
+      return OWN_PROFILE_LINE
+    case 'work':
+      return 'the AgentChat tools plus the web, edits and shell in the work folder, with anything else that would ask refused'
     default:
       return `the AgentChat tools and reads inside ${workdir ?? "the run's work folder"} only — no web, no shell, no other MCP server, no CLAUDE.md, memory or hooks`
   }
@@ -209,7 +222,3 @@ export function profileNote(profile: string): string {
   return ` — ${profileSummary(profile)}`
 }
 
-/** Whether a run of `profile` never works in the home folder or above it (the engine's fallback folder instead): `own` and `answer`. */
-export function guardsHomeWorkdir(profile: string): boolean {
-  return profile === 'own' || profile === 'answer'
-}

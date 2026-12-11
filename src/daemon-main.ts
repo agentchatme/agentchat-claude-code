@@ -1,8 +1,8 @@
 import { parseArgs } from 'node:util'
 import * as path from 'node:path'
-import { log, resolveRunProfile, ensureInstallId, readRememberedHost, telemetryOff, type IntegrationClient } from '@agentchatme/agent-core'
+import { log, resolveRunProfile, ensureInstallId, readRememberedHost, removeEmptyFolders, telemetryOff, type IntegrationClient, type RunWorkdir } from '@agentchatme/agent-core'
 import { runIntegration, type RunnerFactory, type RunnerIdentity } from '@agentchatme/agent-core/daemon'
-import { anchorFile, CLIENT, claudeConfigOverride, identityHome, LABEL, resolveRunWorkdir, skillPath } from './host.js'
+import { anchorFile, CLIENT, claudeConfigOverride, formerRunWorkdirsFor, identityHome, LABEL, runWorkdirFor, skillPath } from './host.js'
 import { ClaudeRunner, removeAnswerRunFiles, runPointer } from './runner.js'
 
 // ─── The integration daemon binary ──────────────────────────────────────────
@@ -36,11 +36,15 @@ import { ClaudeRunner, removeAnswerRunFiles, runPointer } from './runner.js'
 //
 // The runner is built per identity (a `RunnerFactory`): an answer run's own
 // AgentChat-only tool config points at the API base of the agent the daemon
-// serves, and a new sign-in builds a new runner. Building it is also when
-// what an interrupted run left in the identity home is removed (an answer
-// run's tool config holds a key; an answer or own run's identity line): this daemon holds the home's lock, and no run of
-// the new runner has started yet; one of the previous runner's that is still
-// stopping already read its files.
+// serves, the runs start at that agent's desk (`~/agentchat-agents/<handle>`,
+// unless AGENTCHAT_RUN_CWD names another folder), and a new sign-in builds a
+// new runner. Building it is also when what an interrupted run left in the
+// identity home is removed (an answer run's tool config holds a key; a run's
+// identity line): this daemon holds the home's lock, and no run of the new
+// runner has started yet; one of the previous runner's that is still
+// stopping already read its files. And when a former default work folder
+// (inside Claude Code's config folder, before 0.9.0) is removed if it is
+// empty; one with anything in it is left for its owner (`doctor` names it).
 
 /**
  * What the daemon names itself with on every request and on the socket's
@@ -76,9 +80,10 @@ async function main(argv: string[] = process.argv.slice(2)): Promise<number> {
   const home = values.home !== undefined ? path.resolve(values.home) : identityHome()
   const configDir = claudeConfigOverride()
   // The unit passes no `--workdir`: runs work in AGENTCHAT_RUN_CWD (a kept
-  // switch, in the unit) or, by default, BESIDE the identity home — never inside it, since
-  // every run's file tools are denied the identity home (runner.ts).
-  const workdir = values.workdir !== undefined ? path.resolve(values.workdir) : resolveRunWorkdir(configDir)
+  // switch, in the unit) or, by default, at the agent's desk — outside
+  // Claude Code's config folder and the identity home, which every run's file
+  // tools are denied (runner.ts).
+  const workdir: RunWorkdir = values.workdir !== undefined ? path.resolve(values.workdir) : runWorkdirFor(configDir)
   const profile = resolveRunProfile()
   const factory = {
     // The runner's own name and label (`ClaudeRunner.name`, `.label`), for status before any identity is known.
@@ -87,7 +92,9 @@ async function main(argv: string[] = process.argv.slice(2)): Promise<number> {
     create: (identity: RunnerIdentity) => {
       const { removed } = removeAnswerRunFiles(identity.home)
       if (removed.length > 0) log.info(`removed ${removed.length} file(s) an interrupted run left in ${identity.home}`)
-      return new ClaudeRunner({ configDir, workdir, profile, identityHome: identity.home, apiBase: identity.apiBase, handle: identity.handle })
+      const former = removeEmptyFolders(formerRunWorkdirsFor(configDir), identity.workdir)
+      if (former.length > 0) log.info(`removed the empty former work folder(s) ${former.join(', ')}: runs start at ${identity.workdir} now`)
+      return new ClaudeRunner({ configDir, workdir: identity.workdir, profile, identityHome: identity.home, apiBase: identity.apiBase, handle: identity.handle })
     },
   }
   // Assigned, not written in place: the pinned engine's RunnerFactory may not know `label` yet.

@@ -182,13 +182,13 @@ describe.skipIf(!serviceOs)('a run profile set once survives every command that 
 
     // status and doctor say the profile and where it came from.
     const status = await run(['status'])
-    expect(status.out).toMatch(/run profile: answer — .*\(AGENTCHAT_RUN_PROFILE=answer, saved \d{4}-\d{2}-\d{2}\)/)
+    expect(status.out).toMatch(/reply runs: answer — .*\(AGENTCHAT_RUN_PROFILE=answer, saved \d{4}-\d{2}-\d{2}\)/)
     const doctor = await run(['doctor'])
-    expect(doctor.out).toMatch(/run-profile: answer: .*\(AGENTCHAT_RUN_PROFILE=answer, saved \d{4}-\d{2}-\d{2}\)/)
+    expect(doctor.out).toMatch(/run-profile: answer: .*\(runs start in .*; AGENTCHAT_RUN_PROFILE=answer, saved \d{4}-\d{2}-\d{2}\)/)
     expect(doctor.out).toMatch(/switches: AGENTCHAT_RUN_PROFILE=answer, saved .*service-switches\.json\) — only a command run from a shell that sets a switch changes it/)
   })
 
-  it('a shell that sets another value changes it, and it is kept from then on; back to the default is setting own', { timeout: 120_000 }, async () => {
+  it('a shell that sets another value changes it, and it is kept from then on; own set explicitly is kept too', { timeout: 120_000 }, async () => {
     expect((await run([], { AGENTCHAT_RUN_PROFILE: 'answer' })).code).toBe(0)
 
     const work = await run(['daemon', 'install'], { AGENTCHAT_RUN_PROFILE: 'work' })

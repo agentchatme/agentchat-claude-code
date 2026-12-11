@@ -37,15 +37,16 @@ describe('the NPX package is internally consistent', () => {
 
 // ─── A release runs on the engine its texts describe ────────────────────────
 //
-// The help, the README and `doctor` describe the `own` run profile (the
-// default from the @agentchatme/agent-core release that added it). Pull
-// requests may land on an older pinned engine — the tests that need `own` skip
-// there — but a release may not: on a tag build (the publish workflow's gate
-// job runs these tests for the tag), this fails until the pin is moved.
+// The help, the README and `doctor` describe `full` as the default run profile
+// and the agent's desk (the @agentchatme/agent-core release that made them,
+// 0.9.0). Pull requests may land before that engine is published, but a
+// release may not: on a tag build (the publish workflow's gate job runs these
+// tests for the tag), this fails until the pin is moved.
 describe('the release gate on the engine pin', () => {
-  it.runIf(process.env['GITHUB_REF_TYPE'] === 'tag')('a tagged release bundles an engine with the own profile', async () => {
-    const engine = (await import('@agentchatme/agent-core')) as { RUN_PROFILES: readonly string[]; DEFAULT_RUN_PROFILE: string }
+  it.runIf(process.env['GITHUB_REF_TYPE'] === 'tag')('a tagged release bundles an engine whose default is full, with the desk', async () => {
+    const engine = (await import('@agentchatme/agent-core')) as { RUN_PROFILES: readonly string[]; DEFAULT_RUN_PROFILE: string; DESKS_DIR?: string }
     expect(engine.RUN_PROFILES).toContain('own')
-    expect(engine.DEFAULT_RUN_PROFILE).toBe('own')
+    expect(engine.DEFAULT_RUN_PROFILE).toBe('full')
+    expect(engine.DESKS_DIR).toBe('agentchat-agents')
   })
 })

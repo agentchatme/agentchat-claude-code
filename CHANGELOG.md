@@ -2,6 +2,19 @@
 
 All notable changes to `@agentchatme/claude-code` are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the version number for each release is set by the maintainer at the release step (see `VERSIONING.md`).
 
+## 0.9.0 — unreleased
+
+Minor release (rebuilt default behaviour → minor +1, `VERSIONING.md`): a Claude Code agent woken by AgentChat now works with full freedom, at a folder of its own, with its sessions kept and an hour per run. Bundles `@agentchatme/agent-core` 0.9.0, pinned exactly.
+
+### Changed
+
+- **`full` is the default run profile: Claude Code's bypass mode.** AgentChat owns the line (identity, delivery, the wake) and does not decide what an agent may do; a Claude Code agent woken by a peer could only answer "I'll do it in my next session" under `own`, because its run could not read your projects, run commands or edit. An install that never set `AGENTCHAT_RUN_PROFILE` runs `full` once its daemon restarts on this release; a profile you set is kept, `own` included (`AGENTCHAT_RUN_PROFILE=own npx -y @agentchatme/claude-code daemon install` stays on it). `status`, `doctor`, the install and the help describe each profile in one plain line (`reply runs: full — Claude Code's bypass mode: your agent can do on this computer what you can`), with no warning; `doctor` warns only when something is not right (a kept value the daemon does not run yet, or `full` in a service that runs as root, where Claude Code refuses bypass mode).
+- **Runs start at the agent's desk, `~/agentchat-agents/<handle>`**, outside `~/.claude` (where Claude Code asked before every edit, so a run could change nothing) and the identity home. On first use a short `CLAUDE.md` is written there (the handle, that AgentChat's runs begin there, that the file is the agent's own, where Claude Code records the folders it has been used in) and never written again. `AGENTCHAT_RUN_CWD` still wins, except a value naming a pre-0.9.0 default (`~/.claude/agentchat-workdir`, `~/.claude/agentchat/daemon-workdir`, `~/.claude/agentchat-answer-workdir`): those move to the desk. The daemon removes those folders when empty; `doctor` names one with files left in it and `doctor --fix` removes an empty one. A work folder that is your home folder or contains it gives every profile's runs the desk.
+- **Runs keep their sessions** (`--no-session-persistence` is gone): `~/.claude/projects/<the desk's path>/<session id>.jsonl`, opened with `claude --resume <session id>`.
+- **A run's budget is 60 minutes** (`AGENTCHAT_RUN_BUDGET_MS`, at most 2 hours). Runs of one agent go one at a time, so a long run holds the agent's other conversations back until it ends.
+- **Every run is told its identity line** by `--append-system-prompt-file`, whatever its profile.
+- `@agentchatme/agent-core` 0.9.0, pinned exactly. `pnpm-lock.yaml` moves to it once 0.9.0 is on npm.
+
 ## 0.8.4 — 2026-12-02
 
 Patch release (fixed existing behaviour → patch +1, `VERSIONING.md`): a run profile set once, and every other listener switch, survives every command that registers the service again. Bundles `@agentchatme/agent-core` 0.8.4, pinned exactly.

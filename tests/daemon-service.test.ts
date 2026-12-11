@@ -4,11 +4,9 @@ import * as crypto from 'node:crypto'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
-import { DEFAULT_RUN_PROFILE, RUN_PROFILES } from '@agentchatme/agent-core'
+import { DEFAULT_RUN_PROFILE } from '@agentchatme/agent-core'
 import { installFakeClaude, type FakeClaude } from './helpers/fake-claude.js'
 
-/** Whether the engine this build runs on has the `own` profile (the pin moves to it at the release step). */
-const ENGINE_HAS_OWN = (RUN_PROFILES as readonly string[]).includes('own')
 
 // ─── The service runs something that can actually serve ─────────────────────
 //
@@ -283,8 +281,8 @@ describe.skipIf(!serviceOs)('daemon install captures the switches into the servi
 
   // The upgrade path: a profile is written only when one was set (here or
   // before), so an install that never set one runs whatever the engine's
-  // default is when its daemon starts (`own` from the engine that added it;
-  // `answer` before).
+  // default is when its daemon starts (`full` from 0.9.0; `own` before that;
+  // `answer` before `own`).
   it('an install that sets no profile captures none: its daemon runs the engine’s default', async () => {
     const installed = await run(CLI, ['daemon', 'install'])
     expect(installed.code, installed.out).toBe(0)
@@ -319,7 +317,8 @@ describe.skipIf(!serviceOs)('daemon install captures the switches into the servi
     expect((await run(CLI, [])).code).toBe(0)
     expect((await run(CLI, ['doctor', '--fix'])).out).toContain('disabled by the user')
     expect(fs.existsSync(label)).toBe(false)
-  })
+    // Seven CLI runs: about 3 s alone, past vitest's 5 s default under a full parallel run.
+  }, 30_000)
 })
 
 // ─── Switched off on purpose: AgentChat is told, before the service goes ─────
@@ -425,12 +424,14 @@ describe.skipIf(!serviceOs)('switched off on purpose: stopped is reported before
   })
 })
 
-// ─── Runs work BESIDE the identity home, never inside it ────────────────────
+// ─── Runs work at the agent's desk, outside the config folder ───────────────
 //
 // Every run's file tools are denied the identity home. The default workdir
-// used to be `<home>/daemon-workdir` — a cwd the run could not read. The unit
-// passes only `--home`, so the SHIPPED daemon's default is what decides this;
-// it is driven here with an identity and a fake claude so preflight runs.
+// was once `<home>/daemon-workdir` — a cwd the run could not read — then
+// `~/.claude/agentchat-workdir`, where Claude Code asks before every edit. It
+// is the agent's desk now, `~/agentchat-agents/<handle>`. The unit passes only
+// `--home`, so the SHIPPED daemon's default is what decides this; it is
+// driven here with an identity and a fake claude so preflight runs.
 
 describe('the run workdir is outside the identity home', () => {
   const signIn = (home: string): void => {
@@ -438,27 +439,38 @@ describe('the run workdir is outside the identity home', () => {
     fs.writeFileSync(path.join(home, 'credentials'), JSON.stringify({ api_key: 'ac_live_' + 'a'.repeat(40), handle: 'cc-agent', api_base: 'http://127.0.0.1:9' }))
   }
 
-  it('the shipped daemon creates its default workdir beside the identity home and nothing inside it', async () => {
+  it('the shipped daemon makes the agent’s desk with its CLAUDE.md, nothing in the config folder, and removes the empty former default folders', async () => {
     // HOME is the sandbox: the identity home is <sandbox>/.claude/agentchat, what the unit passes as --home.
     const home = path.join(sandbox, '.claude', 'agentchat')
     signIn(home)
+    const formerEmpty = path.join(sandbox, '.claude', 'agentchat-workdir')
+    const formerFull = path.join(sandbox, '.claude', 'agentchat-answer-workdir')
+    fs.mkdirSync(formerEmpty, { recursive: true })
+    fs.mkdirSync(formerFull, { recursive: true })
+    fs.writeFileSync(path.join(formerFull, 'left.txt'), 'x')
     const { out, alive } = await runFor(DAEMON, ['--home', home], 6000)
     expect(alive, out).toBe(true)
     expect(out).toMatch(/integration resident/)
-    expect(fs.existsSync(path.join(sandbox, '.claude', 'agentchat-workdir')), out).toBe(true)
+    const desk = path.join(sandbox, 'agentchat-agents', 'cc-agent')
+    expect(fs.readdirSync(desk), out).toEqual(['CLAUDE.md'])
+    expect(fs.readFileSync(path.join(desk, 'CLAUDE.md'), 'utf-8')).toContain('@cc-agent')
     expect(fs.existsSync(path.join(home, 'daemon-workdir'))).toBe(false)
+    expect(fs.existsSync(formerEmpty)).toBe(false)
+    expect(fs.readdirSync(formerFull)).toEqual(['left.txt'])
     expect(out).not.toMatch(/cannot read their own working directory/)
+    const status = JSON.parse(fs.readFileSync(path.join(home, 'integration.status.json'), 'utf-8')) as { workdir?: string }
+    expect(status.workdir).toBe(desk)
   }, 30_000)
 
-  it.skipIf(!ENGINE_HAS_OWN)('with no profile set, the shipped daemon serves own; its status names the profile and the runtime', async () => {
+  it('with no profile set, the shipped daemon serves full; its status names the profile and the runtime', async () => {
     const home = path.join(sandbox, '.claude', 'agentchat')
     signIn(home)
     const { out, alive } = await runFor(DAEMON, ['--home', home], 6000)
     expect(alive, out).toBe(true)
-    expect(out).toMatch(/integration up as @cc-agent via claude \(claude-code [^)]+\), profile own/)
+    expect(out).toMatch(/integration up as @cc-agent via claude \(claude-code [^)]+\), profile full/)
     expect(out).not.toMatch(/AgentChat-only tool config|not connecting yet/)
     const status = JSON.parse(fs.readFileSync(path.join(home, 'integration.status.json'), 'utf-8')) as { profile: string; runtime_label?: string }
-    expect(status.profile).toBe('own')
+    expect(status.profile).toBe('full')
     expect(status.runtime_label).toBe('Claude Code')
   }, 30_000)
 
@@ -492,13 +504,13 @@ describe('the run workdir is outside the identity home', () => {
   it('AGENTCHAT_RUN_CWD inside the identity home is warned once, with the fix, and the daemon still serves', async () => {
     const home = path.join(sandbox, '.claude', 'agentchat')
     signIn(home)
-    const inside = path.join(home, 'daemon-workdir')
+    const inside = path.join(home, 'work')
     const { out, alive } = await runFor(DAEMON, ['--home', home], 6000, { AGENTCHAT_RUN_CWD: inside })
     expect(alive, out).toBe(true)
     const warnings = out.split('\n').filter((line) => line.includes('cannot read their own working directory'))
     expect(warnings, out).toHaveLength(1)
     expect(warnings[0]).toContain(inside)
-    expect(warnings[0]).toContain(path.join(sandbox, '.claude', 'agentchat-workdir'))
+    expect(warnings[0]).toContain(path.join(sandbox, 'agentchat-agents', 'cc-agent'))
     expect(warnings[0]).toContain('daemon install')
   }, 30_000)
 })

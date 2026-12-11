@@ -1,8 +1,23 @@
 import * as os from 'node:os'
 import * as path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { INTEGRATION_ENV, INTEGRATION_ENV_LEGACY, MANUAL_FILENAME, MANUAL_SKILL_NAME, RUN_BUDGET_ENV, RUN_PROFILE_ENV, serviceLabelFor, installMethodOf, type IntegrationClient } from '@agentchatme/agent-core'
-import { CLAUDE_MCP_SERVER_NAME, claudeUserStatePathFor as presetUserStatePathFor } from '@agentchatme/agent-core/presets'
+import {
+  INTEGRATION_ENV,
+  INTEGRATION_ENV_LEGACY,
+  MANUAL_FILENAME,
+  MANUAL_SKILL_NAME,
+  RUN_BUDGET_ENV,
+  RUN_CWD_ENV,
+  RUN_PROFILE_ENV,
+  chooseRunWorkdir,
+  runWorkdirOf,
+  serviceLabelFor,
+  installMethodOf,
+  type IntegrationClient,
+  type RunWorkdir,
+  type RunWorkdirChoice,
+} from '@agentchatme/agent-core'
+import { CLAUDE_MCP_SERVER_NAME, claudeFormerWorkdirs, claudeUserStatePathFor as presetUserStatePathFor } from '@agentchatme/agent-core/presets'
 import { VERSION } from './version.js'
 
 // ─── The only file in this repo that knows a host exists ────────────────────
@@ -36,28 +51,31 @@ export function identityHomeFor(configDirOverride: string | undefined): string {
 }
 
 /**
- * Where a headless run works when nothing else says: `agentchat-workdir`
- * BESIDE the identity home, never inside it. Every run's file tools are denied
- * the identity home (runner.ts), so a workdir in there was a cwd the run could
- * not read. Follows `CLAUDE_CONFIG_DIR` exactly as the identity home does.
+ * The work folders releases before 0.9.0 used by default, inside Claude Code's
+ * config folder (`agentchat-workdir`; `agentchat/daemon-workdir` before that;
+ * `agentchat-answer-workdir`, the home-folder fallback). Claude Code asks
+ * before every edit there, so a run could change nothing. A kept
+ * `AGENTCHAT_RUN_CWD` that names one is read as no choice; the daemon removes
+ * an empty one, and `doctor` names one with anything left in it.
  */
-export function runWorkdirFor(configDirOverride: string | undefined): string {
-  return path.join(configDirOverride ?? path.join(os.homedir(), '.claude'), 'agentchat-workdir')
-}
-
-/** The default before the workdir moved out of the identity home; `doctor` reports one left behind. */
-export function legacyRunWorkdirFor(configDirOverride: string | undefined): string {
-  return path.join(identityHomeFor(configDirOverride), 'daemon-workdir')
+export function formerRunWorkdirsFor(configDirOverride: string | undefined): string[] {
+  return claudeFormerWorkdirs(configDirOverride)
 }
 
 /**
- * The workdir the daemon's runs use for a config: `AGENTCHAT_RUN_CWD` (a kept
- * switch, written into the service), else the default. A hand-run daemon's
- * `--workdir` flag outranks both; the installed unit never passes one.
+ * What the daemon's runs work in, as the daemon is given it: `AGENTCHAT_RUN_CWD`
+ * (a kept switch, written into the service) when it names a folder that is no
+ * former default, else each agent's desk, `~/agentchat-agents/<handle>`
+ * (agent-core's `runWorkdirOf`). A hand-run daemon's `--workdir` flag
+ * outranks both; the installed unit never passes one.
  */
-export function resolveRunWorkdir(configDirOverride: string | undefined, env: NodeJS.ProcessEnv = process.env): string {
-  const cwd = env['AGENTCHAT_RUN_CWD']?.trim()
-  return cwd !== undefined && cwd.length > 0 ? path.resolve(cwd) : runWorkdirFor(configDirOverride)
+export function runWorkdirFor(configDirOverride: string | undefined, env: NodeJS.ProcessEnv = process.env): RunWorkdir {
+  return runWorkdirOf({ env, formerDefaults: formerRunWorkdirsFor(configDirOverride) })
+}
+
+/** Where the runs of `handle` work, and why (`run_cwd` or `desk`; no folder while no agent is signed in), for `status` and `doctor`. */
+export function resolveRunWorkdir(configDirOverride: string | undefined, handle: string | null, env: NodeJS.ProcessEnv = process.env): RunWorkdirChoice {
+  return chooseRunWorkdir(handle, { env, formerDefaults: formerRunWorkdirsFor(configDirOverride) })
 }
 
 /** Claude Code's always-loaded user instruction file: the identity line goes here. */
@@ -160,11 +178,12 @@ export function hostCopy(): { invoke: string; label: string } {
  * register, recover, `daemon install` or `doctor --fix` sets is an explicit
  * change and is saved; a shell that does not set one keeps what is saved
  * (`AGENTCHAT_RUN_PROFILE=answer npx -y @agentchatme/claude-code daemon
- * install` stays `answer` through every later command). `own` (the default):
- * reply runs use the user's own Claude Code permission settings, with
- * anything that would ask refused; `answer` gives a run the AgentChat tools
- * and reads inside its work folder only; with `work` or `full`, runs started
- * by peers' messages can read and change this machine (`PEER_RUN_WARNING`).
+ * install` stays `answer` through every later command). `full` (the
+ * default): Claude Code's bypass mode, the agent able to do on this computer
+ * what its person can; `own`: the user's own Claude Code permission settings,
+ * with anything that would ask refused; `work`: the shell, edits and the web
+ * in the work folder; `answer`: the AgentChat tools and reads inside the work
+ * folder only.
  *
  * `INTEGRATION_ENV_LEGACY` is the off switch's previous name, kept as a
  * compatibility reader: the daemon still reads it until 2027-02-01 (agent
@@ -177,7 +196,7 @@ export const SERVICE_SWITCHES: readonly string[] = [
   INTEGRATION_ENV,
   INTEGRATION_ENV_LEGACY,
   RUN_BUDGET_ENV,
-  'AGENTCHAT_RUN_CWD',
+  RUN_CWD_ENV,
   'AGENTCHAT_RUN_MAX_BUDGET_USD',
 ]
 

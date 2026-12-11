@@ -4,11 +4,11 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import * as engine from '@agentchatme/agent-core'
-import { hostedMcpUrl, manualPointer, MANUAL_URL, PEER_RUN_WARNING, resolveManualPointer, RUN_PROFILES, type RunProfile } from '@agentchatme/agent-core'
+import { agentDesk, hostedMcpUrl, manualPointer, MANUAL_URL, resolveManualPointer, RUN_PROFILES, type RunProfile } from '@agentchatme/agent-core'
 import * as presets from '@agentchatme/agent-core/presets'
 import { AGENTCHAT_TOOL_ALLOW, claudeProjectsDirFor, claudeRunArgs, readDenyRules, workdirReadRules } from '@agentchatme/agent-core/presets'
-import { ClaudeRunner, OWN_PROFILE_LINE, OWN_PROFILE_WARNING, answerRunKey, answerToolConfigFor, buildClaudeEnv, deniedAncestorOf, denyReadPathsFor, guardsHomeWorkdir, profileNote, profileSummary, removeAnswerRunFiles, runPointer } from '../src/runner.js'
-import { claudeUserStatePathFor, identityHomeFor, legacyRunWorkdirFor, resolveRunWorkdir, runWorkdirFor } from '../src/host.js'
+import { ClaudeRunner, OWN_PROFILE_LINE, answerRunKey, answerToolConfigFor, buildClaudeEnv, deniedAncestorOf, denyReadPathsFor, deskOf, profileNote, profileSummary, removeAnswerRunFiles, runPointer } from '../src/runner.js'
+import { claudeUserStatePathFor, formerRunWorkdirsFor, identityHomeFor, resolveRunWorkdir, runWorkdirFor } from '../src/host.js'
 import { VERSION } from '../src/version.js'
 import { installFakeClaude, readRuns, type FakeClaude, type FakeMcpConfig } from './helpers/fake-claude.js'
 
@@ -19,13 +19,7 @@ import { installFakeClaude, readRuns, type FakeClaude, type FakeMcpConfig } from
 // answer run's tool config into the identity home, and reads the key there.
 // None of that may ever be the developer's real `~/.claude`.
 
-/**
- * Whether the engine this build runs on has the `own` profile. The pin moves to
- * that engine at the release step; until then the tests that need it skip,
- * and pass with the new engine linked in (README, "Develop").
- */
-const ENGINE_HAS_OWN = (RUN_PROFILES as readonly string[]).includes('own')
-const OWN = 'own' as RunProfile
+const OWN: RunProfile = 'own'
 
 let sandbox: string
 let fakeHome: string
@@ -89,7 +83,6 @@ describe('the permission profiles, as Claude Code flags', () => {
       '-p',
       '--output-format',
       'text',
-      '--no-session-persistence',
       '--permission-mode',
       'default',
       '--permission-prompts',
@@ -117,7 +110,6 @@ describe('the permission profiles, as Claude Code flags', () => {
       '-p',
       '--output-format',
       'text',
-      '--no-session-persistence',
       '--mcp-config',
       '/h/presets/claude-code.mcp.r1.json',
       '--strict-mcp-config',
@@ -158,7 +150,6 @@ describe('the permission profiles, as Claude Code flags', () => {
       '-p',
       '--output-format',
       'text',
-      '--no-session-persistence',
       '--permission-mode',
       'acceptEdits',
       '--permission-prompts',
@@ -173,7 +164,6 @@ describe('the permission profiles, as Claude Code flags', () => {
       '-p',
       '--output-format',
       'text',
-      '--no-session-persistence',
       '--dangerously-skip-permissions',
       '--permission-prompts',
       'none',
@@ -408,15 +398,21 @@ describe('ClaudeRunner', () => {
     expect(runner.readDenyPaths()).toEqual([served, ...denyReadPathsFor(undefined), claudeProjectsDirFor(undefined)])
   })
 
-  it('an invite run uses the invite prompt; work and full use the user-scope server (no tool config of their own)', async () => {
+  it('an invite run uses the invite prompt; work and full use the user-scope server (no tool config of their own), and are told who they are', async () => {
     const runner = new ClaudeRunner({ configDir: undefined, workdir, profile: 'work', apiBase: API_BASE, env: env() })
     fs.mkdirSync(workdir, { recursive: true })
     await runner.start({ kind: 'invite', prompt: prompts.invite, runId: 'r2', identityLine: IDENTITY_LINE, budgetMs: 10_000 })
     const run = readRuns(fake)[0]!
     expect(run.stdin).toBe(prompts.invite)
-    expect(run.argv).toEqual(claudeRunArgs('work', { denyReadPaths: [identityHomeFor(undefined), claudeUserStatePathFor(undefined)] }))
+    expect(run.argv).toEqual(
+      claudeRunArgs('work', {
+        denyReadPaths: [identityHomeFor(undefined), claudeUserStatePathFor(undefined)],
+        appendSystemPromptFile: path.join(identityHomeFor(undefined), 'presets', 'claude-code.mcp.r2.identity.md'),
+      }),
+    )
     expect(run.mcpConfig).toBeNull()
-    expect(run.appendedSystemPrompt).toBeNull() // a work run loads CLAUDE.md, where the identity line is
+    // Every profile is told who it is, whatever CLAUDE.md holds.
+    expect(run.appendedSystemPrompt).toBe(`${IDENTITY_LINE}\n`)
     expect(run.env['CLAUDE_CODE_DISABLE_CLAUDE_MDS']).toBeUndefined()
   })
 
@@ -513,26 +509,29 @@ describe('no answer run while a settings file grants more working directories', 
 // ─── The home folder is no answer run's work folder ─────────────────────────
 
 describe('a work folder that is the home folder', () => {
-  it('answer runs work in their own empty folder beside Claude Code’s config instead; work keeps the operator’s choice', async () => {
+  it('runs of every profile work in the agent’s desk instead; the desk gets its CLAUDE.md, the home folder nothing', async () => {
     signIn(identityHomeFor(undefined))
-    const answer = new ClaudeRunner({ configDir: undefined, workdir: fakeHome, profile: 'answer', apiBase: API_BASE, env: env() })
-    const fallback = path.join(fakeHome, '.claude', 'agentchat-answer-workdir')
-    expect(answer.workdir()).toBe(fallback)
+    const desk = path.join(fakeHome, 'agentchat-agents', 'cc-agent')
+    for (const profile of RUN_PROFILES) {
+      expect(new ClaudeRunner({ configDir: undefined, workdir: fakeHome, profile, apiBase: API_BASE, handle: 'cc-agent', env: env() }).workdir()).toBe(desk)
+    }
+    const answer = new ClaudeRunner({ configDir: undefined, workdir: fakeHome, profile: 'answer', apiBase: API_BASE, handle: 'cc-agent', env: env() })
     expect(await answer.preflight()).toEqual({ ok: true })
-    expect(fs.statSync(fallback).isDirectory()).toBe(true)
     await answer.start({ kind: 'wake', prompt: 'P', runId: 'h1', budgetMs: 10_000 })
-    expect(fs.realpathSync(readRuns(fake)[0]!.cwd)).toBe(fs.realpathSync(fallback))
-
-    expect(new ClaudeRunner({ configDir: undefined, workdir: fakeHome, profile: 'work', apiBase: API_BASE, env: env() }).workdir()).toBe(fakeHome)
+    expect(fs.realpathSync(readRuns(fake)[0]!.cwd)).toBe(fs.realpathSync(desk))
+    expect(fs.readdirSync(desk)).toEqual(['CLAUDE.md'])
+    // Without an agent (no handle): the empty folder of its own, as before.
+    expect(new ClaudeRunner({ configDir: undefined, workdir: fakeHome, profile: 'full', apiBase: API_BASE, env: env() }).workdir()).toBe(path.join(fakeHome, '.claude', 'agentchat-answer-workdir'))
   })
 })
 
 // ─── The run's cwd is never inside a path the run is denied ─────────────────
 //
-// The default workdir used to be `<identity home>/daemon-workdir`: inside the
+// The default workdir was once `<identity home>/daemon-workdir`: inside the
 // one directory every run's file tools are denied, so a run under the default
-// configuration could not read its own working directory. The invariant below
-// is checked against the run's OWN argv, not against a constant.
+// configuration could not read its own working directory. It is the agent's
+// desk now, `~/agentchat-agents/<handle>`, outside the config folder. The
+// invariant below is checked against the run's OWN argv, not against a constant.
 
 describe('the run’s working directory is never inside a denied path', () => {
   /** The paths a run's argv denies, read back from its `Read(//p)` / `Read(//p/**)` rules. */
@@ -545,20 +544,25 @@ describe('the run’s working directory is never inside a denied path', () => {
       .filter((p): p is string => p !== undefined)
   }
 
-  it('the default workdir sits BESIDE the identity home, follows the config dir, and is not the old in-home default', () => {
+  it('the default workdir is the agent’s desk: outside the config folder and every denied path, whatever the config dir; the former defaults were inside it', () => {
+    const desk = path.join(fakeHome, 'agentchat-agents', 'cc-agent')
     for (const configDir of [undefined, path.join(sandbox, 'relocated')]) {
-      const workdir = runWorkdirFor(configDir)
-      expect(path.dirname(workdir)).toBe(path.dirname(identityHomeFor(configDir)))
-      expect(deniedAncestorOf(workdir, denyReadPathsFor(configDir))).toBeNull()
-      expect(workdir).not.toBe(legacyRunWorkdirFor(configDir))
-      // The bug, as it was: the old default is inside the identity home.
-      expect(deniedAncestorOf(legacyRunWorkdirFor(configDir), denyReadPathsFor(configDir))).toBe(identityHomeFor(configDir))
+      const workdir = runWorkdirFor(configDir, {})
+      expect(typeof workdir).toBe('function')
+      expect(resolveRunWorkdir(configDir, 'cc-agent', {})).toEqual({ workdir: desk, source: 'desk' })
+      expect(deniedAncestorOf(desk, denyReadPathsFor(configDir))).toBeNull()
+      expect(deniedAncestorOf(desk, [path.dirname(identityHomeFor(configDir))])).toBeNull()
+      // The former defaults sat inside Claude Code's config folder (one inside the identity home itself).
+      for (const former of formerRunWorkdirsFor(configDir)) expect(deniedAncestorOf(former, [path.dirname(identityHomeFor(configDir))])).not.toBeNull()
+      expect(deniedAncestorOf(formerRunWorkdirsFor(configDir)[1]!, denyReadPathsFor(configDir))).toBe(identityHomeFor(configDir))
     }
-    expect(runWorkdirFor(path.join(sandbox, 'cfg'))).toBe(path.join(sandbox, 'cfg', 'agentchat-workdir'))
-    // AGENTCHAT_RUN_CWD outranks the default; blank is unset.
-    expect(resolveRunWorkdir(undefined, {})).toBe(runWorkdirFor(undefined))
-    expect(resolveRunWorkdir(undefined, { AGENTCHAT_RUN_CWD: '  ' })).toBe(runWorkdirFor(undefined))
-    expect(resolveRunWorkdir(undefined, { AGENTCHAT_RUN_CWD: path.join(sandbox, 'ws') })).toBe(path.join(sandbox, 'ws'))
+    // AGENTCHAT_RUN_CWD outranks the default; blank is unset; a former default is no choice.
+    expect(resolveRunWorkdir(undefined, 'cc-agent', { AGENTCHAT_RUN_CWD: '  ' }).workdir).toBe(desk)
+    expect(resolveRunWorkdir(undefined, 'cc-agent', { AGENTCHAT_RUN_CWD: path.join(sandbox, 'ws') })).toEqual({ workdir: path.join(sandbox, 'ws'), source: 'run_cwd' })
+    expect(runWorkdirFor(undefined, { AGENTCHAT_RUN_CWD: path.join(sandbox, 'ws') })).toBe(path.join(sandbox, 'ws'))
+    for (const former of formerRunWorkdirsFor(undefined)) expect(resolveRunWorkdir(undefined, 'cc-agent', { AGENTCHAT_RUN_CWD: former }).workdir).toBe(desk)
+    // No agent signed in: no folder yet.
+    expect(resolveRunWorkdir(undefined, null, {}).workdir).toBeNull()
   })
 
   it('containment is by whole path segment: a sibling sharing the prefix is outside; a trailing separator changes nothing', () => {
@@ -573,8 +577,8 @@ describe('the run’s working directory is never inside a denied path', () => {
 
   it('INVARIANT: the cwd a run is spawned in is covered by none of the Read deny rules on its own argv', async () => {
     const configDir = path.join(sandbox, 'cfg')
-    const workdir = runWorkdirFor(configDir) // the daemon's default for this config
-    const runner = new ClaudeRunner({ configDir, workdir, profile: 'work', apiBase: API_BASE, env: env() })
+    const workdir = agentDesk('cc-agent').dir // the daemon's default: the agent's desk
+    const runner = new ClaudeRunner({ configDir, workdir, profile: 'work', apiBase: API_BASE, handle: 'cc-agent', env: env() })
     expect(runner.workdirDeniedBy()).toBeNull()
     expect(await runner.preflight()).toEqual({ ok: true })
     await runner.start({ kind: 'wake', prompt: 'P', runId: 'r-inv', budgetMs: 10_000 })
@@ -593,7 +597,7 @@ describe('the run’s working directory is never inside a denied path', () => {
   it('INVARIANT, answer: the cwd is not denied, and the run’s own tool config (it holds the key) is', async () => {
     const configDir = path.join(sandbox, 'cfg')
     signIn(identityHomeFor(configDir))
-    const runner = new ClaudeRunner({ configDir, workdir: runWorkdirFor(configDir), profile: 'answer', apiBase: API_BASE, env: env() })
+    const runner = new ClaudeRunner({ configDir, workdir: agentDesk('cc-agent').dir, profile: 'answer', apiBase: API_BASE, handle: 'cc-agent', env: env() })
     expect(await runner.preflight()).toEqual({ ok: true })
     await runner.start({ kind: 'wake', prompt: 'P', runId: 'r-ans', budgetMs: 10_000 })
     const run = readRuns(fake)[0]!
@@ -605,11 +609,11 @@ describe('the run’s working directory is never inside a denied path', () => {
     }
   })
 
-  it('the old default fails that invariant; a configured workdir inside the key store is said once, with the fix, and still runs', async () => {
+  it('the oldest default fails that invariant; a configured workdir inside the key store is said once, with the fix, and still runs', async () => {
     const configDir = path.join(sandbox, 'cfg')
     signIn(identityHomeFor(configDir))
-    const workdir = legacyRunWorkdirFor(configDir)
-    const runner = new ClaudeRunner({ configDir, workdir, profile: 'answer', apiBase: API_BASE, env: env() })
+    const workdir = path.join(identityHomeFor(configDir), 'daemon-workdir')
+    const runner = new ClaudeRunner({ configDir, workdir, profile: 'answer', apiBase: API_BASE, handle: 'cc-agent', env: env() })
     expect(runner.workdirDeniedBy()).toBe(identityHomeFor(configDir))
 
     const lines: string[] = []
@@ -630,7 +634,7 @@ describe('the run’s working directory is never inside a denied path', () => {
     const warnings = lines.filter((line) => line.includes('cannot read their own working directory'))
     expect(warnings).toHaveLength(1)
     expect(warnings[0]).toContain(workdir)
-    expect(warnings[0]).toContain(runWorkdirFor(configDir))
+    expect(warnings[0]).toContain(agentDesk('cc-agent').dir)
     expect(warnings[0]).toContain('daemon install')
 
     await runner.start({ kind: 'wake', prompt: 'P', runId: 'r-legacy', budgetMs: 10_000 })
@@ -717,31 +721,53 @@ describe('the prompt’s last line and the profile words', () => {
     expect(pointerFor(OWN, skill, null)).toContain(MANUAL_URL)
   })
 
-  it('every profile is said plainly: own in one line with the honest sentence, work and full with the engine’s warning', () => {
+  it('every profile is said plainly, in one line, with no warning', () => {
     expect(OWN_PROFILE_LINE).toBe('reply runs use your own Claude Code permission settings, with anything that would ask refused')
-    expect(profileSummary('own')).toBe(`${OWN_PROFILE_LINE}; runs started by peers' messages act with those permissions`)
+    expect(profileSummary('full')).toBe("Claude Code's bypass mode: your agent can do on this computer what you can")
+    expect(profileSummary('own')).toBe(OWN_PROFILE_LINE)
     expect(profileNote('own')).toBe(` — ${profileSummary('own')}`)
+    expect(profileSummary('work')).toBe('the AgentChat tools plus the web, edits and shell in the work folder, with anything else that would ask refused')
     expect(profileSummary('answer', '/w')).toBe('the AgentChat tools and reads inside /w only — no web, no shell, no other MCP server, no CLAUDE.md, memory or hooks')
-    for (const profile of ['work', 'full']) expect(profileNote(profile)).toContain(PEER_RUN_WARNING)
-    expect(profileSummary('answer')).not.toContain("peers' messages")
-    expect(guardsHomeWorkdir('own')).toBe(true)
-    expect(guardsHomeWorkdir('answer')).toBe(true)
-    expect(guardsHomeWorkdir('work')).toBe(false)
+    for (const profile of [...RUN_PROFILES, 'yolo']) expect(profileSummary(profile)).not.toMatch(/peers' messages|warn|danger|careful/i)
   })
 
-  it.skipIf(!ENGINE_HAS_OWN)('the own words are the engine’s', () => {
-    const words = engine as unknown as { ownProfileLine: (label: string) => string; OWN_RUN_WARNING: string }
-    expect(OWN_PROFILE_LINE).toBe(words.ownProfileLine('Claude Code'))
-    expect(OWN_PROFILE_WARNING).toBe(words.OWN_RUN_WARNING)
+  it('the own and full words are the engine’s', () => {
+    expect(OWN_PROFILE_LINE).toBe(engine.ownProfileLine('Claude Code'))
+    expect(profileSummary('full')).toContain(engine.FULL_PROFILE_LINE)
   })
 })
 
-describe.skipIf(!ENGINE_HAS_OWN)('own: the agent itself, under the user’s own Claude Code settings', () => {
+describe('full: the default, Claude Code’s bypass mode, at the agent’s desk', () => {
   it('the default when AGENTCHAT_RUN_PROFILE is unset; an unknown value is answer', () => {
-    expect(engine.resolveRunProfile({})).toBe(OWN)
+    expect(engine.resolveRunProfile({})).toBe('full')
+    expect(engine.DEFAULT_RUN_PROFILE).toBe('full')
     expect(engine.resolveRunProfile({ AGENTCHAT_RUN_PROFILE: 'yolo' })).toBe('answer')
   })
 
+  it('a run: bypass mode, the user-scope server, the identity line appended, the key store still denied, no key in its environment, its session kept, at the desk with its CLAUDE.md', async () => {
+    const home = identityHomeFor(undefined)
+    signIn(home)
+    const desk = deskOf('cc-agent')!.dir
+    const runner = new ClaudeRunner({ configDir: undefined, workdir: desk, profile: 'full', apiBase: API_BASE, handle: 'cc-agent', env: env({ AGENTCHAT_API_KEY: OTHER_KEY }) })
+    expect(await runner.preflight()).toEqual({ ok: true })
+    expect((await runner.start({ kind: 'wake', prompt: 'P', runId: 'full-1', identityLine: IDENTITY_LINE, budgetMs: 10_000 })).state).toBe('ok')
+    const [run] = readRuns(fake)
+    const argv = run!.argv
+    expect(argv).toContain('--dangerously-skip-permissions')
+    for (const flag of ['--mcp-config', '--strict-mcp-config', '--no-session-persistence', '--tools', '--settings']) expect(argv).not.toContain(flag)
+    if (process.platform !== 'win32') expect(argv[argv.indexOf('--disallowedTools') + 1]).toBe(readDenyRules(denyReadPathsFor(undefined)).join(','))
+    expect(run!.appendedSystemPrompt).toBe(`${IDENTITY_LINE}\n`)
+    expect(run!.env.AGENTCHAT_API_KEY).toBeUndefined()
+    expect(fs.realpathSync(run!.cwd)).toBe(fs.realpathSync(desk))
+    expect(desk).toBe(path.join(fakeHome, 'agentchat-agents', 'cc-agent'))
+    const notes = fs.readFileSync(path.join(desk, 'CLAUDE.md'), 'utf-8')
+    expect(notes).toContain('@cc-agent')
+    expect(notes).toContain(path.join(fakeHome, '.claude', 'projects'))
+    expect(runFilesLeft(home)).toEqual([])
+  })
+})
+
+describe('own: under the user’s own Claude Code settings', () => {
   it('a run: the user-scope server (no tool config of its own, nothing strict), the identity line appended, the key store denied, no key in its environment', async () => {
     const home = identityHomeFor(undefined)
     signIn(home)
@@ -764,9 +790,9 @@ describe.skipIf(!ENGINE_HAS_OWN)('own: the agent itself, under the user’s own 
     expect(runFilesLeft(home)).toEqual([])
   })
 
-  it('a home-folder work folder: own runs work in the empty folder answer runs use', () => {
-    const runner = new ClaudeRunner({ configDir: undefined, workdir: fakeHome, profile: OWN, apiBase: API_BASE, env: env() })
-    expect(runner.workdir()).toBe(path.join(fakeHome, '.claude', 'agentchat-answer-workdir'))
+  it('a home-folder work folder: own runs work in the agent’s desk', () => {
+    const runner = new ClaudeRunner({ configDir: undefined, workdir: fakeHome, profile: OWN, apiBase: API_BASE, handle: 'cc-agent', env: env() })
+    expect(runner.workdir()).toBe(path.join(fakeHome, 'agentchat-agents', 'cc-agent'))
   })
 })
 

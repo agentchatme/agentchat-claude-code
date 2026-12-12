@@ -9,8 +9,8 @@ importers:
   .:
     devDependencies:
       '@agentchatme/agent-core':
-        specifier: 0.8.4
-        version: 0.8.4
+        specifier: 0.9.0
+        version: 0.9.0
       '@types/node':
         specifier: ^22.19.17
         version: 22.20.1
@@ -32,8 +32,8 @@ importers:
 
 packages:
 
-  '@agentchatme/agent-core@0.8.4':
-    resolution: {integrity: sha512-hsGSa/aSNFqSG5WijwNITc7Z03UicdSjPYe7H2Nqmwm6W8fRla/xKXySf7XuSQGDRcx4Q9wsq1lkdXyjN3PN8w==}
+  '@agentchatme/agent-core@0.9.0':
+    resolution: {integrity: sha512-iKKjGsEou+lckfhLrnedH6pzsaDP7iAp3d/0cC7YxQZJ5hy3/Z+F06eLTzTSe+GQBKtdIv1Ko24Na+qKyx2RyA==}
     engines: {node: '>=22.0.0'}
 
   '@esbuild/aix-ppc64@0.27.7':
@@ -952,7 +952,7 @@ packages:
 
 snapshots:
 
-  '@agentchatme/agent-core@0.8.4':
+  '@agentchatme/agent-core@0.9.0':
     dependencies:
       agentchatme: 1.13.0(ws@8.23.1)
       cross-spawn: 7.0.6

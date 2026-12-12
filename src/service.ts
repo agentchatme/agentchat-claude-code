@@ -21,9 +21,11 @@ import {
   clearAlwaysOnInstalledVersion,
   newerRelease,
   serviceSwitches,
+  registrationNotes,
+  RUN_PROFILE_ENV,
   type ServiceSwitches,
 } from '@agentchatme/agent-core'
-import { identityHome, SERVICE_SWITCHES, serviceEnv, serviceLabel, supersededServiceLabels } from './host.js'
+import { droppedSwitch, identityHome, invocation, SERVICE_SWITCHES, serviceEnv, serviceLabel, supersededServiceLabels } from './host.js'
 import { VERSION } from './version.js'
 
 const DAEMON_REL = path.join('bin', 'agentchat-daemon.mjs')
@@ -59,10 +61,28 @@ export interface EnsureResult {
    */
   outcome: 'installed' | 'current' | 'opted_out' | 'failed'
   detail?: string
+  /** What this registration changed that the person hears once (`notesFor`). */
+  notes?: string[]
+}
+
+/**
+ * What a registration changes that the person hears once (agent-core's
+ * `registrationNotes`): an install that never chose a profile moving from the
+ * previous default — `own` from 0.6.0 to 0.8.x, `answer` before — to `full`;
+ * a kept `AGENTCHAT_RUN_CWD` naming a former default work folder, dropped.
+ * `before`: the release that registered the service last (null: none did).
+ */
+export function notesFor(before: string | null, switches: ServiceSwitches): string[] {
+  return registrationNotes({
+    before,
+    switches,
+    formerDefault: (release) => (newerRelease('0.9.0', release) ? (newerRelease('0.6.0', release) ? 'answer' : 'own') : null),
+    keep: (was) => `${RUN_PROFILE_ENV}=${was} ${invocation()} daemon install`,
+  })
 }
 
 function serviceOpts() {
-  return { label: serviceLabel(), home: identityHome(), entry: stableDaemonPath(), env: serviceEnv(), supersedes: supersededServiceLabels(), switches: { names: SERVICE_SWITCHES } }
+  return { label: serviceLabel(), home: identityHome(), entry: stableDaemonPath(), env: serviceEnv(), supersedes: supersededServiceLabels(), switches: { names: SERVICE_SWITCHES, dropped: droppedSwitch } }
 }
 
 /**
@@ -99,13 +119,17 @@ export function ensureListenerService(opts: { force?: boolean } = {}): EnsureRes
       if (installed !== null && newerRelease(installed, VERSION)) {
         return { ok: true, outcome: 'current', detail: `${serviceLabel()}; a newer release (${installed}) registered it, left as it is` }
       }
-      if (installed === VERSION && serviceDefinitionCurrent(service)) return { ok: true, outcome: 'current', detail: serviceLabel() }
+      // A kept value that means nothing any more is taken out by registering again.
+      const stale = (keptSwitches().dropped ?? []).some((d) => d.source === 'saved' || d.source === 'installed')
+      if (installed === VERSION && !stale && daemonBundleCurrent() && serviceDefinitionCurrent(service)) return { ok: true, outcome: 'current', detail: serviceLabel() }
     }
+    // Read before the registration writes them: what it changes is said once.
+    const notes = notesFor(readAlwaysOnInstalledVersion(home), keptSwitches())
     const entry = copyDaemonBundle()
     installService({ ...service, entry })
     markAlwaysOnInstalledVersion(home, VERSION)
     markAlwaysOnWanted(home)
-    return { ok: true, outcome: 'installed', detail: serviceLabel() }
+    return { ok: true, outcome: 'installed', detail: serviceLabel(), ...(notes.length > 0 ? { notes } : {}) }
   } catch (err) {
     return { ok: false, outcome: 'failed', detail: String(err instanceof Error ? err.message : err) }
   }
@@ -118,7 +142,24 @@ export function listenerServiceCurrent(): boolean {
   if (!alwaysOnWanted(home) || !fs.existsSync(service.entry)) return false
   const installed = readAlwaysOnInstalledVersion(home)
   if (installed !== null && newerRelease(installed, VERSION)) return true
-  return installed === VERSION && serviceDefinitionCurrent(service)
+  return installed === VERSION && daemonBundleCurrent() && serviceDefinitionCurrent(service)
+}
+
+/**
+ * Whether the durable daemon bundle is the one this install ships, byte for
+ * byte: a package rebuilt under the same version (a lab or rc build) ships
+ * another, which a version check alone would leave unplaced. True when there
+ * is nothing shipped beside this bundle to compare with.
+ */
+export function daemonBundleCurrent(): boolean {
+  const shipped = shippedDaemonPath()
+  const stable = stableDaemonPath()
+  try {
+    if (!fs.existsSync(shipped) || path.resolve(shipped) === path.resolve(stable)) return true
+    return fs.readFileSync(shipped).equals(fs.readFileSync(stable))
+  } catch {
+    return false
+  }
 }
 
 /**
@@ -128,6 +169,6 @@ export function listenerServiceCurrent(): boolean {
 export function removeListenerService(): void {
   const home = identityHome()
   // The definition about to go may be the only record of a switch an earlier release captured: agent-core keeps it first.
-  uninstallService({ label: serviceLabel(), home, supersedes: supersededServiceLabels(), switches: { names: SERVICE_SWITCHES } })
+  uninstallService({ label: serviceLabel(), home, supersedes: supersededServiceLabels(), switches: { names: SERVICE_SWITCHES, dropped: droppedSwitch } })
   clearAlwaysOnInstalledVersion(home)
 }

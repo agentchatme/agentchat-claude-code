@@ -182,13 +182,13 @@ describe.skipIf(!serviceOs)('a run profile set once survives every command that 
 
     // status and doctor say the profile and where it came from.
     const status = await run(['status'])
-    expect(status.out).toMatch(/run profile: answer — .*\(AGENTCHAT_RUN_PROFILE=answer, saved \d{4}-\d{2}-\d{2}\)/)
+    expect(status.out).toMatch(/reply runs: answer — .*\(AGENTCHAT_RUN_PROFILE=answer, saved \d{4}-\d{2}-\d{2}\)/)
     const doctor = await run(['doctor'])
-    expect(doctor.out).toMatch(/run-profile: answer: .*\(AGENTCHAT_RUN_PROFILE=answer, saved \d{4}-\d{2}-\d{2}\)/)
+    expect(doctor.out).toMatch(/run-profile: answer: .*\(runs start in .*; AGENTCHAT_RUN_PROFILE=answer, saved \d{4}-\d{2}-\d{2}\)/)
     expect(doctor.out).toMatch(/switches: AGENTCHAT_RUN_PROFILE=answer, saved .*service-switches\.json\) — only a command run from a shell that sets a switch changes it/)
   })
 
-  it('a shell that sets another value changes it, and it is kept from then on; back to the default is setting own', { timeout: 120_000 }, async () => {
+  it('a shell that sets another value changes it, and it is kept from then on; own set explicitly is kept too', { timeout: 120_000 }, async () => {
     expect((await run([], { AGENTCHAT_RUN_PROFILE: 'answer' })).code).toBe(0)
 
     const work = await run(['daemon', 'install'], { AGENTCHAT_RUN_PROFILE: 'work' })
@@ -223,6 +223,23 @@ describe.skipIf(!serviceOs)('a run profile set once survives every command that 
     expect(login.code, login.out).toBe(0)
     expect(definedProfile()).toBe('answer')
     expect(saved()['AGENTCHAT_RUN_PROFILE']?.value).toBe('answer')
+  })
+
+  it('an install that never chose a profile, registered by 0.6.0 to 0.8.x: the registration that moves it to full says so once, with how to keep own', { timeout: 120_000 }, async () => {
+    expect((await run([])).code).toBe(0)
+    // What 0.8.4 left: no profile anywhere (it ran the default, own).
+    fs.writeFileSync(path.join(home(), 'always-on.installed-version'), '0.8.4\n')
+    const login = await signIn()
+    expect(login.code, login.out).toBe(0)
+    expect(login.out).toContain('reply runs: was own (the previous default), now full. To keep own: AGENTCHAT_RUN_PROFILE=own npx -y @agentchatme/claude-code daemon install')
+    // Once.
+    expect((await run(['daemon', 'install'])).out).not.toContain('the previous default')
+    // Before 0.6.0 the default was answer; a profile kept by then is the person's and is never announced.
+    fs.writeFileSync(path.join(home(), 'always-on.installed-version'), '0.5.3\n')
+    expect((await run(['daemon', 'install'])).out).toContain('reply runs: was answer (the previous default), now full. To keep answer: AGENTCHAT_RUN_PROFILE=answer npx -y @agentchatme/claude-code daemon install')
+    expect((await run([], { AGENTCHAT_RUN_PROFILE: 'own' })).code).toBe(0)
+    fs.writeFileSync(path.join(home(), 'always-on.installed-version'), '0.8.4\n')
+    expect((await run(['daemon', 'install'])).out).not.toContain('the previous default')
   })
 
   it('daemon disable right after an upgrade keeps the profile the old service carried: a later daemon install from a bare shell runs answer', { timeout: 120_000 }, async () => {

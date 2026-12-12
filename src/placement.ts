@@ -3,6 +3,19 @@ import * as path from 'node:path'
 import {
   atomicWriteFile,
   checkManual,
+  DEFAULT_API_BASE,
+  DEFAULT_RUN_PROFILE,
+  inspectSessionNoteHook,
+  nodeScriptCommand,
+  parseNodeScriptCommand,
+  placeSessionNoteHook,
+  readSessionNotePointer,
+  removeSessionNoteFiles,
+  removeSessionNoteHook,
+  SESSION_NOTE_HEADING,
+  sessionNoteCommand,
+  sessionNoteScriptPath,
+  writeSessionNotePointer,
   clientHeadersOf,
   describeManualSync,
   hostedMcpUrl,
@@ -26,16 +39,19 @@ import {
   CLIENT,
   MCP_SERVER_NAME,
   anchorFile,
+  claudeConfigOverride,
   claudeHome,
   claudeUserStatePath,
   hostCopy,
   invocation,
   identityHome,
+  resolveRunWorkdir,
   settingsPath,
   skillDir,
   skillPath,
 } from './host.js'
-import { answerToolConfigFor, removeAnswerRunFiles } from './runner.js'
+import { answerToolConfigFor, ClaudeRunner, removeAnswerRunFiles } from './runner.js'
+import { keptSwitches } from './service.js'
 
 // ─── Placement: the four texts, where Claude Code loads them ────────────────
 //
@@ -93,7 +109,7 @@ import { answerToolConfigFor, removeAnswerRunFiles } from './runner.js'
 export type PlacementStatus = 'ok' | 'changed' | 'warned' | 'skipped' | 'failed'
 
 export interface PlacementStep {
-  readonly name: 'identity' | 'manual' | 'mcp' | 'legacy' | 'runs'
+  readonly name: 'identity' | 'manual' | 'mcp' | 'legacy' | 'runs' | 'session-note'
   readonly status: PlacementStatus
   readonly detail: string
 }
@@ -185,21 +201,12 @@ export const HEADERS_HELPER_SOURCE = [
  * `http_headers_helper`.
  */
 export function headersHelperCommand(node: string = process.execPath, script: string = headersHelperPath(), platform: NodeJS.Platform = process.platform): string | null {
-  const paths = [node, script]
-  if (paths.some((p) => /[\r\n]/.test(p))) return null
-  if (platform === 'win32') return paths.some((p) => /["%$`]/.test(p)) ? null : paths.map((p) => `"${p}"`).join(' ')
-  return paths.map((p) => `'${p.replace(/'/g, `'\\''`)}'`).join(' ')
+  return nodeScriptCommand(node, script, platform)
 }
-
-const POSIX_TOKEN = "'((?:[^'\\r\\n]|'\\\\'')*)'"
 
 /** The Node and the script a `headersHelper` command of ours names; null for any other command. */
 export function parseHeadersHelper(command: unknown): { node: string; script: string } | null {
-  if (typeof command !== 'string') return null
-  const posix = new RegExp(`^${POSIX_TOKEN} ${POSIX_TOKEN}$`).exec(command)
-  if (posix !== null) return { node: posix[1]!.replace(/'\\''/g, "'"), script: posix[2]!.replace(/'\\''/g, "'") }
-  const win = /^"([^"\r\n]+)" "([^"\r\n]+)"$/.exec(command)
-  return win === null ? null : { node: win[1]!, script: win[2]! }
+  return parseNodeScriptCommand(command)
 }
 
 function helperSourceCurrent(): boolean {
@@ -687,6 +694,97 @@ export function removeLegacyWiring(): PlacementStep | null {
   return { name: 'legacy', status: 'changed', detail: notes.join('; ') }
 }
 
+// ─── The session-start note ─────────────────────────────────────────────────
+//
+// What the agent writes in its notes file under "## For my person" is shown
+// to its person when they start Claude Code, in any folder: a user-scope
+// SessionStart hook in settings.json (matcher `startup|clear`: a new session,
+// and one started over with /clear) runs agent-core's fixed script,
+// `<identity home>/bin/agentchat-session-note.mjs`, which prints that section
+// as the hook's `hookSpecificOutput.additionalContext` ("String added to
+// Claude's context at the start of the conversation, before the first
+// prompt": code.claude.com/docs/en/hooks.md, SessionStart). It reads the
+// pointer `<identity home>/session-note.json` (the handle and the notes file
+// of the agent's run work folder), never the network, always exits 0, and is
+// silent in every run AgentChat starts (`AGENTCHAT_LISTENER_RUN`). Only our
+// entry is ever written or removed; the person's hooks stay as they are.
+
+/**
+ * The notes file the note is read from: the CLAUDE.md of the folder the
+ * agent's runs start in, as the kept switches name it (its desk, or the
+ * folder `AGENTCHAT_RUN_CWD` names — read there when one exists). Null for a
+ * value that names no folder.
+ */
+export function sessionNoteFileFor(handle: string): string | null {
+  try {
+    const configDir = claudeConfigOverride()
+    const choice = resolveRunWorkdir(configDir, handle, keptSwitches().env)
+    if (choice.workdir === null) return null
+    // The runner's own rule: a work folder that is the home folder or holds it gives the desk.
+    const runner = new ClaudeRunner({ configDir, workdir: choice.workdir, profile: DEFAULT_RUN_PROFILE, apiBase: DEFAULT_API_BASE, handle })
+    return path.join(runner.workdir(), 'CLAUDE.md')
+  } catch {
+    return null
+  }
+}
+
+/** The hook's command: this Node and the script, quoted for the shell Claude Code runs hooks in. */
+function sessionNoteCommandLine(): string | null {
+  return sessionNoteCommand(process.execPath, sessionNoteScriptPath(identityHome()))
+}
+
+function sessionNoteWhat(handle: string, file: string): string {
+  return `when you start Claude Code (a new session, or /clear) in any folder, it shows what @${handle} wrote under "${SESSION_NOTE_HEADING}" in ${file}`
+}
+
+/**
+ * Place the note for `handle`: the pointer, the script and our SessionStart
+ * entry in settings.json. Never fails an install: what could not be done is a
+ * warning (`doctor` says it again).
+ */
+export function placeSessionNote(handle: string): PlacementStep {
+  const home = identityHome()
+  const file = sessionNoteFileFor(handle)
+  if (file === null) return { name: 'session-note', status: 'warned', detail: 'not installed: no work folder to read the notes from' }
+  try {
+    writeSessionNotePointer(home, { handle, file })
+  } catch (err) {
+    return { name: 'session-note', status: 'warned', detail: `not installed: could not write ${path.join(home, 'session-note.json')} (${err instanceof Error ? err.message : String(err)})` }
+  }
+  const command = sessionNoteCommandLine()
+  if (command === null) return { name: 'session-note', status: 'warned', detail: `not installed: the path of Node (${process.execPath}) or of ${home} cannot be written in a hook command` }
+  const placed = placeSessionNoteHook(settingsPath(), home, command)
+  if (placed.outcome === 'failed') return { name: 'session-note', status: 'warned', detail: `not installed: ${placed.detail}` }
+  return { name: 'session-note', status: placed.outcome === 'written' ? 'changed' : 'ok', detail: `session-start hook in ${settingsPath()}: ${sessionNoteWhat(handle, file)}` }
+}
+
+/** Uninstall: our entry out of settings.json, and the script and pointer. */
+export function removeSessionNote(): PlacementStep | null {
+  const removed = removeSessionNoteHook(settingsPath())
+  removeSessionNoteFiles(identityHome())
+  if (removed.outcome === 'failed') return { name: 'session-note', status: 'warned', detail: removed.detail }
+  return removed.outcome === 'removed' ? { name: 'session-note', status: 'changed', detail: `session-start hook removed from ${settingsPath()}` } : null
+}
+
+/** For `status` and `doctor`: is the note installed, and does it read this agent's notes file? A WARN at most: nothing else depends on it. */
+export function checkSessionNote(handle: string | null): PlacementCheck {
+  const inspected = inspectSessionNoteHook(settingsPath(), identityHome())
+  if (inspected.state === 'unreadable') return { name: 'session-note', ok: false, verdict: 'WARN', detail: `not installed: ${inspected.detail}` }
+  if (handle === null) {
+    return inspected.state === 'missing'
+      ? { name: 'session-note', ok: true, verdict: 'PASS', detail: 'not installed (placed when an agent signs in)' }
+      : { name: 'session-note', ok: true, verdict: 'PASS', detail: 'installed; no agent is signed in, so it shows nothing' }
+  }
+  if (inspected.state === 'missing') return { name: 'session-note', ok: false, verdict: 'WARN', detail: `not installed: nothing shows you what @${handle} writes for you at a session's start` }
+  const file = sessionNoteFileFor(handle)
+  const pointer = readSessionNotePointer(identityHome())
+  if (inspected.state === 'stale') return { name: 'session-note', ok: false, verdict: 'WARN', detail: 'installed, but out of date: its entry, its script or the Node it names is not what this release writes, so it may show nothing' }
+  if (file === null || pointer === null || pointer.handle !== handle || path.resolve(pointer.file) !== path.resolve(file)) {
+    return { name: 'session-note', ok: false, verdict: 'WARN', detail: `installed, but it reads ${pointer === null ? 'no notes file' : `@${pointer.handle}'s ${pointer.file}`}${file !== null ? `, not ${file}` : ''}` }
+  }
+  return { name: 'session-note', ok: true, verdict: 'PASS', detail: `installed: ${sessionNoteWhat(handle, file)}` }
+}
+
 // ─── What runs leave behind ─────────────────────────────────────────────────
 
 /**
@@ -728,6 +826,7 @@ export async function placeAll(identity: PlacementIdentity | null, manual: Serve
   if (identity) {
     steps.push(placeHostedMcp(identity))
     steps.push(placeIdentityLine(identity.handle, identity.identityLine, identityMode, identity.identityLineTemplate))
+    steps.push(placeSessionNote(identity.handle))
   } else {
     steps.push(placeOffer())
   }
@@ -765,6 +864,8 @@ export function removePlacement(identity: UnplaceIdentity): PlacementStep[] {
   const leftovers = removeAnswerRunLeftovers()
   if (leftovers) steps.push(leftovers)
   steps.push(removeSkill())
+  const note = removeSessionNote()
+  if (note) steps.push(note)
   try {
     // The helper holds no key; with the entry gone nothing runs it.
     fs.rmSync(headersHelperPath(), { force: true })
@@ -793,7 +894,7 @@ export function removePlacement(identity: UnplaceIdentity): PlacementStep[] {
 }
 
 export interface PlacementCheck {
-  readonly name: 'identity' | 'manual' | 'mcp' | 'legacy'
+  readonly name: 'identity' | 'manual' | 'mcp' | 'legacy' | 'session-note'
   readonly ok: boolean
   readonly detail: string
   /** The doctor verdict when it is not the default mapping of `ok`. */
@@ -858,6 +959,7 @@ export function checkPlacement(identity: PlacementIdentity | null, manual: Serve
     ok: leftovers.length === 0,
     detail: leftovers.length === 0 ? 'no pre-0.1.0 wiring left' : `pre-0.1.0 wiring still present: ${leftovers.join(', ')}`,
   })
+  checks.push(checkSessionNote(identity?.handle ?? null))
   return checks
 }
 

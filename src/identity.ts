@@ -10,9 +10,12 @@ import {
   describeServiceSwitches,
   describeSwitchOrigin,
   switchReading,
+  RUN_CWD_ENV,
   RUN_PROFILE_ENV,
-  DEFAULT_RUN_PROFILE,
   fetchServedTexts,
+  foldersLeft,
+  removeEmptyFolders,
+  sameFolder,
   integrationDisabledBy,
   INTEGRATION_ENV,
   integrationStatusAge,
@@ -26,7 +29,6 @@ import {
   recordOfferDeclined,
   renderAnchorBlock,
   renderDeclinedBlock,
-  PEER_RUN_WARNING,
   resolveRunProfile,
   SWITCH_CHANGE_HINT,
   workdirExposesHome,
@@ -43,10 +45,10 @@ import {
   type ServiceSwitches,
   type StatusContext,
 } from '@agentchatme/agent-core'
-import { claudeAnswerFallbackWorkdir, inexpressibleDenyPaths } from '@agentchatme/agent-core/presets'
-import { CLIENT, identityHome, anchorFile, claudeConfigOverride, invocation, LABEL, legacyRunWorkdirFor, resolveRunWorkdir, runWorkdirFor } from './host.js'
+import { inexpressibleDenyPaths } from '@agentchatme/agent-core/presets'
+import { CLIENT, identityHome, anchorFile, claudeConfigOverride, formerRunWorkdirsFor, invocation, LABEL, resolveRunWorkdir } from './host.js'
 import { checkPlacement, hostedToolsProblem, placeAll, placementMark, placementProblemOf, skillPresent, unplaceIdentity, type PlacementIdentity } from './placement.js'
-import { ClaudeRunner, claudeSignIn, deniedAncestorOf, denyReadPathsFor, guardsHomeWorkdir, inspectClaudeRuntime, OWN_PROFILE_LINE, OWN_PROFILE_WARNING, profileNote, profileSummary } from './runner.js'
+import { ClaudeRunner, claudeSignIn, deniedAncestorOf, denyReadPathsFor, deskOf, inspectClaudeRuntime, profileNote, profileSummary } from './runner.js'
 import { ensureListenerService, keptSwitches, listenerServiceCurrent, type EnsureResult } from './service.js'
 import { VERSION } from './version.js'
 import { homeIdentity } from './home-identity.js'
@@ -134,8 +136,8 @@ const profile: HostProfile = {
       workdirCheck(ctx.fix === true),
       profileCheck(),
       switchesCheck(),
-      // The runner's own gate needs a working, signed-in Claude Code first; the checks above say when it is not.
-      ...(runtime.every((c) => c.verdict === 'PASS') ? [await preflightCheck()] : []),
+      // The runner's own gate needs a working, signed-in Claude Code first (and a work folder: an agent); the checks above say when it is not.
+      ...(runtime.every((c) => c.verdict === 'PASS') && runSettings().workdir !== null ? [await preflightCheck()] : []),
       integrationCheck(),
       ...[leaseCheck()].filter((c): c is DoctorCheck => c !== null),
       // Last of the checks, so the shared doctor's setup verdict is the last line and its exit code the command's.
@@ -149,10 +151,11 @@ const profile: HostProfile = {
     const identity = currentPlacementIdentity(ctx)
     const lines = ['Placement:', ...checkPlacement(identity, ctx.manual).map((c) => `  ${placementMark(c)} ${c.name}: ${c.detail}`)]
     const workdir = workdirCheck(false)
-    lines.push(`  ${workdir.verdict === 'PASS' ? '✓' : '✗'} run workdir: ${workdir.detail}`)
+    lines.push(`  ${workdir.verdict === 'PASS' ? '✓' : '✗'} runs start in: ${workdir.detail}`)
     // What a peer-started run may do, and where that comes from (set here, saved, the installed service's, or the default).
     const settings = runSettings()
-    lines.push(`  ${settled(settings) ? '✓' : '✗'} run profile: ${settings.profile}${profileNote(settings.profile)} (${profileOrigin(settings)})`)
+    const profileLine = profileCheck()
+    lines.push(`  ${profileLine.verdict === 'PASS' ? '✓' : '✗'} reply runs: ${settings.profile}${profileNote(settings.profile)} (${profileOrigin(settings)})`)
     const others = settings.switches.readings.filter((r) => r.name !== RUN_PROFILE_ENV && r.value !== null).map(describeSwitchOrigin)
     if (others.length > 0) lines.push(`  switches kept for the service: ${others.join('; ')}`)
     if (identity) {
@@ -236,24 +239,34 @@ function serviceCheck(fix: boolean): DoctorCheck {
 /**
  * The profile and work folder runs use. The kept switches say what the
  * service is written with (agent-core: set in this shell, else saved, else
- * what the installed service carried, else the default); the daemon's own
- * status file says what it runs now, and is what is shown once it has written
- * one. `differs` names what the next install, login, register, recover,
- * `daemon install` or `doctor --fix` would change: a value this shell sets,
- * or a kept value the daemon does not run yet.
+ * what the installed service carried, else the default); the work folder is
+ * the agent's desk unless `AGENTCHAT_RUN_CWD` names another (none while no
+ * agent is signed in). The daemon's own status file says what it runs now,
+ * and is what is shown once it has written one. `differs` names what the next
+ * install, login, register, recover, `daemon install` or `doctor --fix` would
+ * change: a value this shell sets, or a kept value the daemon does not run yet.
  */
-function runSettings(): { profile: RunProfile; workdir: string; source: 'daemon' | 'kept'; differs: string | null; switches: ServiceSwitches } {
+function runSettings(): { profile: RunProfile; workdir: string | null; handle: string | null; source: 'daemon' | 'kept'; differs: string | null; switches: ServiceSwitches } {
   const configDir = claudeConfigOverride()
   const switches = keptSwitches()
-  const kept = { profile: resolveRunProfile(switches.env), workdir: resolveRunWorkdir(configDir, switches.env) }
+  const handle = homeIdentity(identityHome())?.handle ?? null
+  const choice = (() => {
+    try {
+      return resolveRunWorkdir(configDir, handle, switches.env)
+    } catch {
+      // A handle that names no folder: no desk.
+      return { workdir: null, source: 'desk' as const }
+    }
+  })()
+  const kept = { profile: resolveRunProfile(switches.env), workdir: choice.workdir }
   const status = readIntegrationStatus(identityHome())
-  if (status === null || !isRunProfile(status.profile)) return { ...kept, source: 'kept', differs: null, switches }
+  if (status === null || !isRunProfile(status.profile)) return { ...kept, handle, source: 'kept', differs: null, switches }
   const recorded = { profile: status.profile, workdir: status.workdir ?? kept.workdir }
   const changes = [
     recorded.profile !== kept.profile ? `profile ${kept.profile}` : null,
-    path.resolve(recorded.workdir) !== kept.workdir ? `work folder ${kept.workdir}` : null,
+    recorded.workdir !== null && kept.workdir !== null && path.resolve(recorded.workdir) !== kept.workdir ? `work folder ${kept.workdir}` : null,
   ].filter((c): c is string => c !== null)
-  return { ...recorded, source: 'daemon', differs: changes.length > 0 ? changes.join(' and ') : null, switches }
+  return { ...recorded, handle, source: 'daemon', differs: changes.length > 0 ? changes.join(' and ') : null, switches }
 }
 
 /** ` (the daemon's; … the next registration would set …)` when the daemon does not run the kept settings. */
@@ -280,35 +293,39 @@ function profileOrigin(settings: ReturnType<typeof runSettings>): string {
   return settings.differs === null ? origin : `the daemon's, from its status; kept: ${origin}; the next install, login, register, recover, \`daemon install\` or \`doctor --fix\` would set ${settings.differs}`
 }
 
-/** The runner the daemon builds, for the settings it runs with (`runSettings`). */
-function daemonRunner(settings: ReturnType<typeof runSettings> = runSettings()): ClaudeRunner {
+/** The runner the daemon builds, for the settings it runs with (`runSettings`); null while there is no work folder (no agent). */
+function daemonRunner(settings: ReturnType<typeof runSettings> = runSettings()): ClaudeRunner | null {
+  if (settings.workdir === null) return null
+  const handle = settings.handle
   return new ClaudeRunner({
     configDir: claudeConfigOverride(),
     workdir: settings.workdir,
     profile: settings.profile,
     apiBase: homeIdentity(identityHome())?.apiBase ?? DEFAULT_API_BASE,
+    ...(handle !== null ? { handle } : {}),
   })
 }
 
+/** Where runs start, in words: `~/agentchat-agents/<handle>, this agent's own folder`, or the folder AGENTCHAT_RUN_CWD names. */
+function workdirWords(settings: ReturnType<typeof runSettings>): string {
+  const runner = daemonRunner(settings)
+  if (runner === null) return "this agent's own folder (~/agentchat-agents/<handle>), made when it signs in"
+  const dir = runner.workdir()
+  const desk = deskOf(settings.handle)?.dir
+  return desk !== undefined && sameFolder(dir, desk) ? `${dir}, this agent's own folder` : dir
+}
+
 /**
- * What a run started by a peer's message may do, in plain words. `own` (the
- * default): the user's own Claude Code permission settings, with anything that
- * would ask refused, and the sentence that says peers' runs act with them.
- * `answer`: the AgentChat tools and reads inside its work folder, nothing
- * else. `work` and `full` are the operator's opt-in, said with the engine's
- * own warning (`PEER_RUN_WARNING`).
+ * What a run started by a peer's message may do, in plain words, and where it
+ * starts. A WARN only for what is not right: a kept value the daemon does not
+ * run yet. A `full` run as root is said as what it is (`profileSummary`), a PASS.
  */
 export function profileCheck(): DoctorCheck {
   const settings = runSettings()
   const origin = profileOrigin(settings)
-  if (settings.profile === 'work' || settings.profile === 'full') {
-    return { name: 'run-profile', verdict: 'WARN', detail: `${settings.profile}: ${PEER_RUN_WARNING} (${origin}; ${DEFAULT_RUN_PROFILE} is the default)` }
-  }
   const verdict = settled(settings) ? 'PASS' : 'WARN'
-  const workdir = daemonRunner(settings).workdir()
-  // A string compare: the pinned engine names the profiles.
-  if ((settings.profile as string) === 'own') return { name: 'run-profile', verdict, detail: `own: ${OWN_PROFILE_LINE}; ${OWN_PROFILE_WARNING} (runs work in ${workdir}; ${origin})` }
-  return { name: 'run-profile', verdict, detail: `answer: ${profileSummary('answer', workdir)} (${origin})` }
+  const summary = settings.profile === 'answer' ? profileSummary('answer', daemonRunner(settings)?.workdir()) : profileSummary(settings.profile)
+  return { name: 'run-profile', verdict, detail: `${settings.profile}: ${summary} (runs start in ${workdirWords(settings)}; ${origin})` }
 }
 
 /**
@@ -332,36 +349,39 @@ export function switchesCheck(): DoctorCheck {
  * when there is none.
  */
 export async function preflightCheck(): Promise<DoctorCheck> {
-  const pre = await daemonRunner().preflight()
+  const runner = daemonRunner()
+  if (runner === null) return { name: 'run-preflight', verdict: 'PASS', detail: 'not checked: no agent is signed in here, so runs have no folder yet' }
+  const pre = await runner.preflight()
   return pre.ok
     ? { name: 'run-preflight', verdict: 'PASS', detail: 'the daemon can start a run (the runner\'s preflight passes)' }
     : { name: 'run-preflight', verdict: 'FAIL', detail: `no run starts: ${pre.detail ?? 'the runner\'s preflight failed'}` }
 }
 
 /**
- * Where runs work, and whether they can read it. The daemon passes the deny
- * rules for the identity home and ~/.claude.json on every run, so a workdir
- * inside either is a cwd the run cannot read (the pre-fix default was one),
- * and one that contains either is safe only where a rule can carry the path
- * (not on Windows, not with a comma or whitespace in it). A workdir that is the
- * home folder or contains it is no own or answer run's: those work in an empty
- * folder of their own, and `work`/`full` runs would see the whole home. The
- * settings are the daemon's own when it has recorded them (`runSettings`).
+ * Where runs work, and whether they can read it. By default the agent's desk,
+ * `~/agentchat-agents/<handle>`: outside Claude Code's config folder and the
+ * identity home. The daemon passes the deny rules for the identity home and
+ * ~/.claude.json on every run, so a workdir AGENTCHAT_RUN_CWD puts inside
+ * either is a cwd the run cannot read, and one that contains either is safe
+ * only where a rule can carry the path (not on Windows, not with a comma or
+ * whitespace in it). A workdir that is the home folder or contains it is no
+ * run's: runs work in the desk instead. The work folders releases before 0.9.0
+ * used by default are removed when empty (here on `--fix`, and by the daemon);
+ * one with anything left in it is named. The settings are the daemon's own
+ * when it has recorded them (`runSettings`).
  */
 export function workdirCheck(fix: boolean): DoctorCheck {
   const configDir = claudeConfigOverride()
   const settings = runSettings()
   const workdir = settings.workdir
   const note = settingsNote(settings)
+  const desk = deskOf(settings.handle)?.dir ?? '~/agentchat-agents/<handle>'
+  if (workdir === null) return { name: 'run-workdir', verdict: 'PASS', detail: workdirWords(settings) }
   if (workdirExposesHome(workdir)) {
     return {
       name: 'run-workdir',
       verdict: 'WARN',
-      detail: `${workdir}${note} is your home folder or contains it — ${
-        guardsHomeWorkdir(settings.profile)
-          ? `${settings.profile} runs work in ${claudeAnswerFallbackWorkdir(configDir)} instead`
-          : "a run started by a peer's message there can see everything under it"
-      }; point AGENTCHAT_RUN_CWD at a folder of its own (or set it to the default, ${runWorkdirFor(configDir)}), then \`${invocation()} daemon install\``,
+      detail: `${workdir}${note} is your home folder or contains it — runs start in ${desk}, this agent's own folder, instead; point AGENTCHAT_RUN_CWD at a folder of its own (or set it to ${desk}), then \`${invocation()} daemon install\``,
     }
   }
   const denied = deniedAncestorOf(workdir, denyReadPathsFor(configDir))
@@ -369,7 +389,7 @@ export function workdirCheck(fix: boolean): DoctorCheck {
     return {
       name: 'run-workdir',
       verdict: 'WARN',
-      detail: `${workdir}${note} is inside ${denied}, which runs may not read — point AGENTCHAT_RUN_CWD outside it (or set it to the default, ${runWorkdirFor(configDir)}), then \`${invocation()} daemon install\``,
+      detail: `${workdir}${note} is inside ${denied}, which runs may not read — point AGENTCHAT_RUN_CWD outside it (or set it to ${desk}, this agent's own folder), then \`${invocation()} daemon install\``,
     }
   }
   // The key store inside the work folder, where no deny rule can carry it: a run there can read the key.
@@ -378,34 +398,30 @@ export function workdirCheck(fix: boolean): DoctorCheck {
     return {
       name: 'run-workdir',
       verdict: 'WARN',
-      detail: `${workdir}${note} contains ${uncarried.join(' and ')}, where the key is, and no read-deny rule can carry ${uncarried.length === 1 ? 'it' : 'them'} here (Windows, or a comma or whitespace in the path): a run working there can read the key — point AGENTCHAT_RUN_CWD at a folder of its own (or set it to the default, ${runWorkdirFor(configDir)}), then \`${invocation()} daemon install\``,
+      detail: `${workdir}${note} contains ${uncarried.join(' and ')}, where the key is, and no read-deny rule can carry ${uncarried.length === 1 ? 'it' : 'them'} here (Windows, or a comma or whitespace in the path): a run working there can read the key — point AGENTCHAT_RUN_CWD at a folder of its own (or set it to ${desk}, this agent's own folder), then \`${invocation()} daemon install\``,
     }
   }
-  const legacy = legacyRunWorkdirFor(configDir)
-  if (!fs.existsSync(legacy)) return { name: 'run-workdir', verdict: 'PASS', detail: workdir }
-  // Left behind by the old default. Empty: clutter, removed on --fix. Not
-  // empty: a `work` run wrote there, and what to keep is the user's call.
-  let empty = false
-  try {
-    empty = fs.readdirSync(legacy).length === 0
-  } catch {
-    /* unreadable: treat as not empty */
-  }
-  if (empty && fix) {
-    try {
-      fs.rmdirSync(legacy)
-      return { name: 'run-workdir', verdict: 'PASS', detail: `${workdir}; removed the empty former default ${legacy}` }
-    } catch {
-      /* fall through to the warning */
-    }
-  }
-  return {
-    name: 'run-workdir',
-    verdict: 'WARN',
-    detail: empty
-      ? `${workdir}; the former default ${legacy} is left behind inside the identity home — \`${invocation()} doctor --fix\` removes it`
-      : `${workdir}; the former default ${legacy} is inside the identity home, where runs cannot read it — move anything you want to keep, then delete it`,
-  }
+  const former = formerRunWorkdirsFor(configDir)
+  const removed = fix ? removeEmptyFolders(former, workdir) : []
+  const left = foldersLeft(former, workdir)
+  const words = workdirWords(settings)
+  // A kept AGENTCHAT_RUN_CWD that names a former default is read as no choice, and the next registration drops it: said, so the kept switch does not mislead.
+  const dropped = (settings.switches.dropped ?? []).find((d) => d.name === RUN_CWD_ENV)
+  const notes = [
+    ...(dropped !== undefined ? [`the kept ${RUN_CWD_ENV}=${dropped.value} names a former default, so it is read as no choice (\`${invocation()} doctor --fix\` or the next install drops it)`] : []),
+    ...(removed.length > 0 ? [`removed the empty former default ${removed.join(', ')}`] : []),
+    // Not broken: a folder runs no longer use, with what an earlier run left in it.
+    ...left.map((dir) => {
+      let empty = false
+      try {
+        empty = fs.readdirSync(dir).length === 0
+      } catch {
+        /* unreadable: said as not empty */
+      }
+      return empty ? `the former default ${dir} is empty and no longer used (\`${invocation()} doctor --fix\` removes it)` : `the former default ${dir} is no longer used and still holds files: move what you want to keep, then delete it`
+    }),
+  ]
+  return { name: 'run-workdir', verdict: 'PASS', detail: `${words}${note}${notes.length > 0 ? `; ${notes.join('; ')}` : ''}` }
 }
 
 function integrationCheck(): DoctorCheck {
@@ -472,7 +488,7 @@ function leaseCheck(): DoctorCheck | null {
 
 /** What `ensureListenerService` did, as the engine's setup flow reads it. */
 export function listenerEnsureOf(result: EnsureResult): ListenerEnsure {
-  return { outcome: result.outcome, detail: result.outcome === 'opted_out' ? null : (result.detail ?? null) }
+  return { outcome: result.outcome, detail: result.outcome === 'opted_out' ? null : (result.detail ?? null), ...(result.notes !== undefined ? { notes: result.notes } : {}) }
 }
 
 const commands = createIdentityCommands(profile)

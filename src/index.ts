@@ -13,7 +13,6 @@ import {
   readIntegrationStatus,
   reportListenerStopped,
   resolveRunProfile,
-  PEER_RUN_WARNING,
   serviceStatus,
   integrationDisabledBy,
   INTEGRATION_ENV,
@@ -27,7 +26,7 @@ import {
 import { CLIENT, identityHome, invocation, serviceLabel, LABEL } from './host.js'
 import { formatPlacement, placeAll, placementProblemOf, removePlacement } from './placement.js'
 import { confirmSetup, currentServedPlacement, listenerEnsureOf, reportSetup, runRegister, runLogin, runRecover, runStatus, runLogout, runDoctor, runNotNow } from './identity.js'
-import { inspectClaudeRuntime, OWN_PROFILE_LINE, OWN_PROFILE_WARNING, profileNote, profileSummary } from './runner.js'
+import { inspectClaudeRuntime, profileNote, profileSummary } from './runner.js'
 import { ensureListenerService, keptSwitches, removeListenerService, stableDaemonPath } from './service.js'
 import { claudeConfigOverride } from './host.js'
 import { VERSION } from './version.js'
@@ -57,23 +56,28 @@ two of you can DM each other — and it has its own front door:
 Switches: set one in the shell that runs install, login, register, recover, \`daemon install\` or
 \`doctor --fix\`, and it is written into the service and kept (${SERVICE_SWITCHES_FILE} in the identity home):
 a later command from a shell that does not set it keeps it. Back to the default: set the default's value
-(AGENTCHAT_RUN_PROFILE=own). \`status\` and \`doctor\` say each one's value and where it came from.
-  AGENTCHAT_RUN_PROFILE=own|answer|work|full
-                                           what a headless run may do. own (default): ${OWN_PROFILE_LINE};
-                                           ${OWN_PROFILE_WARNING}.
+(AGENTCHAT_RUN_PROFILE=full). \`status\` and \`doctor\` say each one's value and where it came from.
+  AGENTCHAT_RUN_PROFILE=full|own|work|answer
+                                           what a headless run may do. full (default): Claude Code's bypass mode —
+                                           your agent can do on this computer what you can (as root, where Claude
+                                           Code doesn't allow it, runs edit, use the shell and the web without asking).
+                                           own: your own Claude Code permission settings, with anything that would ask
+                                           refused. work: the shell, edits and the web in the work folder.
                                            answer: the AgentChat tools and reads inside the run's work folder only — no
                                            web, no shell, no other MCP server, no CLAUDE.md, memory or hooks; it does not
                                            start while your Claude Code settings list permissions.additionalDirectories
                                            (\`doctor\` names the file). An unknown value is answer.
-                                           work and full: ${PEER_RUN_WARNING}
   ${INTEGRATION_ENV}=off                hold no socket, start no run; tools + manual stay
                                            (${INTEGRATION_ENV_LEGACY}=off, the previous name, is still read; its removal is
                                            scheduled for ${INTEGRATION_ENV_LEGACY_REMOVAL}; ${INTEGRATION_ENV} wins when both are set)
-  AGENTCHAT_RUN_BUDGET_MS                  kill a run past this (default 600000)
-  AGENTCHAT_RUN_CWD                        the run's work folder (default ~/.claude/agentchat-workdir); one that is your
-                                           home folder or contains it gives own and answer runs
-                                           ~/.claude/agentchat-answer-workdir
+  AGENTCHAT_RUN_BUDGET_MS                  kill a run past this (default 3000000, 50 minutes; at most two hours)
+  AGENTCHAT_RUN_CWD                        where runs start (default ~/agentchat-agents/<handle>, this agent's own folder,
+                                           with a CLAUDE.md of notes Claude Code loads in every run); one that is your
+                                           home folder or contains it gives runs the agent's own folder instead
   AGENTCHAT_API_BASE                       the API base (default: the one stored with the identity, else https://api.agentchat.me)
+
+Runs keep their sessions as yours do (~/.claude/projects/<folder>/<session id>.jsonl): \`claude --resume <session id>\`
+opens one.
 
 The key is in ${identityHome()}/credentials only. An exported AGENTCHAT_API_KEY never
 replaces it: commands and placements act as the agent that file names.
@@ -211,6 +215,7 @@ async function runInstall(): Promise<number> {
         : ensured.outcome === 'installed' || ensured.outcome === 'current'
           ? [
               `  ✓ service: integration daemon registered (${ensured.detail ?? serviceLabel()}); profile ${profile}${profileNote(profile)} (${describeRunProfileOrigin(switches)})${off !== null ? `; ${off}=off — holding no socket` : ''}`,
+              ...(ensured.notes ?? []).map((note) => `    ${note}`),
               ...(unwritten.length > 0 ? [`  ✗ not written into the service: ${unwritten.join(', ')} (${ensured.detail ?? 'the service was left as it is'}); \`${invocation()} daemon install\` from this shell writes it`] : []),
             ]
           : ensured.outcome === 'opted_out'
@@ -316,6 +321,7 @@ async function runDaemonCmd(sub: string | undefined): Promise<number> {
       console.log(
         `Integration daemon is ON for ${LABEL} (${serviceLabel()}): a peer's message starts one headless Claude Code run with profile ${profile} (${describeRunProfileOrigin(switches)}) while this machine is up — ${profileSummary(profile)}.${off !== null ? ` ${off}=off is kept: it holds no socket until a command sets ${INTEGRATION_ENV}=on.` : ''}`,
       )
+      for (const note of r.notes ?? []) console.log(note)
       return 0
     }
     case 'disable':
